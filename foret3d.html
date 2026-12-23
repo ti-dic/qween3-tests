@@ -39,6 +39,7 @@
 <div id="info"></div>
 
 <script src="three.min.js"></script>
+<script src="SkeletonUtils.js"></script>
 <script src="GLTFLoader.js"></script>
 <script>
 (function () {
@@ -59,13 +60,15 @@
 
   // ---------- Modèles 3D d'animaux (GLB) ----------
   const modelesAnimaux = {};  // stocke les modèles chargés : { cerf: GLTF, fongine: GLTF, ... }
+  const clipsAnimaux = {};    // stocke les clips d'animation par nom : { cerf: [clip1, clip2, ...] }
   let modelesCharges = 0;
   const NB_MODELES_TOTAL = 6;  // Deer, Fox, Wolf, Rat, Frog, Bee
 
   function chargerModeleGLB(nom, url) {
     const loader = new THREE.GLTFLoader();
     loader.load(url, (gltf) => {
-      modelesAnimaux[nom] = gltf;
+      modelesAnimaux[nom] = gltf.scene;  // stocker la scène, pas l'objet GLTFResult
+      clipsAnimaux[nom] = gltf.animations || [];  // stocker les clips d'animation
       modelesCharges++;
       console.log('Modèle chargé : ' + nom + ' (' + modelesCharges + '/' + NB_MODELES_TOTAL + ')');
     }, undefined, (error) => {
@@ -655,10 +658,17 @@
         const dist = Math.hypot(dx, dy, dz);
 
         if (dist < 0.5 || o.timerChasse <= 0) {
-          // capture ou abandon : le papillon est "mangé", on le fait réapparaître ailleurs
+          // capture ou abandon : la proie est "mangée"
           if (dist < 0.5) {
-            // capture : le papillon disparaît et réapparaît sur une autre fleur plus loin
-            reapparaitrePapillon(p);
+            // capture : si c'est un papillon, le faire réapparaître ; si c'est une abeille, la supprimer temporairement
+            if (p.type === 'abeille') {
+              // L'abeille est capturée : on la fait réapparaître ailleurs après un délai
+              p.capturee = true;
+              p.timerReapparition = 5 + Math.random() * 10;  // réapparaît dans 5-15 secondes
+            } else {
+              // Papillon : réapparaître immédiatement sur une autre fleur
+              reapparaitrePapillon(p);
+            }
           }
           o.cible = null;
           o.timerChasse = 0;
@@ -680,11 +690,15 @@
       }
 
       // --- VOL NORMAL en cercle ---
-      // parfois, un oiseau en vol normal décide de chasser un papillon proche
-      if (!o.cible && Math.random() < 0.002) {  // ~0.2% par frame
-        const papillonProche = papillonProche(o.group.position.x, o.group.position.z, 12);
-        if (papillonProche) {
-          o.cible = papillonProche;
+      // parfois, un oiseau en vol normal décide de chasser un papillon ou une abeille proche
+      if (!o.cible && Math.random() < 0.01) {  // ~1% par frame (augmenté de 0.2%)
+        // Essaie d'abord un papillon, puis une abeille
+        let cible = papillonProche(o.group.position.x, o.group.position.z, 12);
+        if (!cible && Math.random() < 0.5) {  // 50% de chance d'attaquer une abeille si pas de papillon
+          cible = abeilleProche(o.group.position.x, o.group.position.z, 12);
+        }
+        if (cible) {
+          o.cible = cible;
           o.timerChasse = 3 + Math.random() * 4;  // poursuite de 3 à 7 s max
         }
       }
@@ -716,6 +730,19 @@
       const dx = p.x - x, dz = p.z - z;
       const d2 = dx * dx + dz * dz;
       if (d2 < meilleureDist) { meilleureDist = d2; meilleur = p; }
+    }
+    return meilleur;
+  }
+
+  // Trouve une abeille proche d'une position (cible de chasse pour les oiseaux)
+  function abeilleProche(x, z, distMax) {
+    // Les abeilles sont dans le tableau animaux avec type === 'abeille'
+    let meilleur = null, meilleureDist = distMax * distMax;
+    for (const a of animaux) {
+      if (a.type !== 'abeille') continue;
+      const dx = a.x - x, dz = a.z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < meilleureDist) { meilleureDist = d2; meilleur = a; }
     }
     return meilleur;
   }
@@ -1002,41 +1029,164 @@
     queue.scale.set(0.12, 0.2, 0.12);
     queue.position.set(0, 0.15, -0.5);
     g.add(queue);
-    g.scale.setScalar(0.8 + Math.random() * 0.4);
+    g.scale.setScalar(0.27 + Math.random() * 0.13);  // réduit de moitié par rapport à la version précédente (0.53/2 ≈ 0.27, 0.8/2 ≈ 0.4)
     scene.add(g);
     return g;
   }
 
-  const animaux = [];
-  for (let i = 0; i < 24; i++) {
-    // répartition : 25% lièvre, 25% écureuil, 20% sanglier, 20% souris, 10% biche
+  // Fonction pour créer un animal à partir d'un modèle GLB ou d'une construction primitive
+  function creeAnimal(type) {
+    // Helper pour cloner un modèle GLB avec SkeletonUtils (gère les squelettes)
+    // facteurEchelle : multiplicateur de taille (défaut 1)
+    function cloneGLB(nomModele, facteurEchelle) {
+      const modele = modelesAnimaux[nomModele];
+      if (!modele) return null;
+      const f = facteurEchelle !== undefined ? facteurEchelle : 1;
+      // SkeletonUtils.clone() gère correctement les squelettes et les os
+      const clone = THREE.SkeletonUtils.clone(modele);
+      clone.scale.setScalar((0.5 + Math.random() * 0.5) * f);
+      scene.add(clone);
+      return clone;
+    }
+
+    // Nouveaux types utilisant directement les modèles GLB
+    if (type === 'cerf') {
+      const clone = cloneGLB('cerf');
+      if (clone) return clone;
+    }
+    if (type === 'renard') {
+      const clone = cloneGLB('renard', 0.5);  // divisé par 2
+      if (clone) return clone;
+    }
+    if (type === 'loup') {
+      const clone = cloneGLB('loup', 0.5);  // divisé par 2
+      if (clone) return clone;
+    }
+    if (type === 'rat') {
+      const clone = cloneGLB('rat', 0.25);  // divisé par 4
+      if (clone) return clone;
+    }
+    if (type === 'grenouille') {
+      const clone = cloneGLB('grenouille');
+      if (clone) {
+        clone.scale.setScalar(0.125 + Math.random() * 0.125);  // divisé par 4 (0.5/4 à 1.0/4)
+        return clone;
+      }
+    }
+    if (type === 'abeille') {
+      const clone = cloneGLB('abeille');
+      if (clone) {
+        clone.scale.setScalar(0.125 + Math.random() * 0.125);  // divisé par 4 (0.5/4 à 1.0/4)
+        return clone;
+      }
+    }
+    // Types existants qui utilisent aussi les modèles GLB si disponibles
+    if (type === 'biche') {
+      const clone = cloneGLB('cerf');
+      if (clone) return clone;
+    }
+    // Le sanglier, l'écureuil et le lièvre utilisent leurs constructions primitives (pas de GLB)
+    if (type === 'souris') {
+      const clone = cloneGLB('rat');
+      if (clone) return clone;
+    }
+    // Sinon, utiliser les constructions primitives existantes
+    if (type === 'lievre') return creeLievre();
+    if (type === 'ecureuil') return creeEcureuil();
+    if (type === 'sanglier') return creeSanglier();
+    if (type === 'souris') return creeSouris();
+    if (type === 'biche') return creeBiche();
+    return creeLievre(); // fallback
+  }
+
+  // Attendre que tous les modèles soient chargés avant de créer les animaux
+  function attendreModelesPret() {
+    return new Promise((resolve) => {
+      const verifier = setInterval(() => {
+        if (modelesCharges >= NB_MODELES_TOTAL) {
+          clearInterval(verifier);
+          resolve();
+        }
+      }, 100);
+    });
+  }
+
+  const animaux = [];  // déclaration globale dans la portée du script
+
+  attendreModelesPret().then(() => {
+    console.log('Tous les modèles sont chargés, création des animaux...');
+    creerAnimaux();
+  });
+
+  function creerAnimaux() {
+  for (let i = 0; i < 36; i++) {
+    // répartition équilibrée : 6 types d'animaux principaux + nouveaux types GLB
     const r = Math.random();
-    let type, group;
-    if (r < 0.25) {
+    let type;
+    if (r < 0.15) {
+      type = 'cerf';  // nouveau : utilise Deer.glb
+    } else if (r < 0.28) {
+      type = 'renard';  // nouveau : utilise Fox.glb
+    } else if (r < 0.40) {
+      type = 'loup';  // nouveau : utilise Wolf.glb
+    } else if (r < 0.52) {
+      type = 'rat';  // nouveau : utilise Rat.glb
+    } else if (r < 0.64) {
+      type = 'grenouille';  // nouveau : utilise Frog.glb
+    } else if (r < 0.76) {
+      type = 'abeille';  // nouveau : utilise Bee.glb
+    } else if (r < 0.82) {
       type = 'lievre';
-      group = creeLievre();
-    } else if (r < 0.5) {
+    } else if (r < 0.88) {
       type = 'ecureuil';
-      group = creeEcureuil();
-    } else if (r < 0.7) {
+    } else if (r < 0.94) {
       type = 'sanglier';
-      group = creeSanglier();
-    } else if (r < 0.9) {
-      type = 'souris';
-      group = creeSouris();
     } else {
       type = 'biche';
-      group = creeBiche();
+    }
+    const group = creeAnimal(type);
+    
+    // Créer un mixer d'animation si le modèle GLB a des clips
+    let mixer = null;
+    let actions = {};  // stocke les actions par nom : { walk: action, jump: action, ... }
+    if (clipsAnimaux[type] && clipsAnimaux[type].length > 0) {
+      mixer = new THREE.AnimationMixer(group);
+      
+      // Chercher les clips "walk" et "jump" (ou similaires)
+      for (const clip of clipsAnimaux[type]) {
+        const nomClip = clip.name.toLowerCase();
+        if (nomClip.includes('walk') || nomClip.includes('run')) {
+          actions.walk = mixer.clipAction(clip);
+        } else if (nomClip.includes('jump') || nomClip.includes('leap') || nomClip.includes('hop')) {
+          actions.jump = mixer.clipAction(clip);
+        }
+      }
+      
+      // Par défaut, jouer l'animation walk si disponible, sinon le premier clip
+      if (actions.walk) {
+        actions.walk.play();
+      } else if (clipsAnimaux[type].length > 0) {
+        const action = mixer.clipAction(clipsAnimaux[type][0]);
+        action.play();
+      }
     }
     
     const a = {
       group,
       type,
+      mixer,  // mixer d'animation pour les modèles GLB
+      actions,  // actions d'animation : { walk, jump, ... }
       x: (Math.random() - 0.5) * TAILLE_MONDE * 0.8,
       z: (Math.random() - 0.5) * TAILLE_MONDE * 0.8,
       angle: Math.random() * Math.PI * 2,
       vitesse: type === 'sanglier' ? 1.5 + Math.random() * 1 : 
                type === 'biche' ? 2 + Math.random() * 1.5 :
+               type === 'cerf' ? 2.2 + Math.random() * 1.3 :
+               type === 'renard' ? 2.5 + Math.random() * 1.5 :
+               type === 'loup' ? 2.8 + Math.random() * 1.2 :
+               type === 'rat' ? 1.3 + Math.random() * 1 :
+               type === 'grenouille' ? 0.8 + Math.random() * 0.6 :
+               type === 'abeille' ? 1.8 + Math.random() * 1.2 :
                type === 'souris' ? 1 + Math.random() * 0.8 :
                1.2 + Math.random() * 1.5,
       timer: Math.random() * 3,
@@ -1049,6 +1199,7 @@
     };
     animaux.push(a);
   }
+  } // fin de creerAnimaux()
 
   // Trouve l'arbre le plus proche d'une position
   function arbreProche(x, z, distMax) {
@@ -1063,6 +1214,50 @@
 
   function animerAnimaux(dt, temps) {
     for (const a of animaux) {
+      // Mettre à jour le mixer d'animation si présent (modèles GLB)
+      if (a.mixer) {
+        a.mixer.update(dt);
+        
+        // Changer d'animation selon l'état de l'animal (marche/saut)
+        if (a.actions) {
+          const enMouvement = Math.abs(a.vitesse) > 0.1;
+          const enSaut = a.saut > 0.05;  // seuil arbitraire pour détecter un saut
+          
+          if (enSaut && a.actions.jump) {
+            // L'animal saute : jouer l'animation jump
+            if (a.actions.jump.paused) {
+              a.actions.walk?.pause();
+              a.actions.jump.reset().play();
+            }
+          } else if (enMouvement && a.actions.walk) {
+            // L'animal marche : jouer l'animation walk
+            if (a.actions.walk.paused) {
+              a.actions.jump?.pause();
+              a.actions.walk.reset().play();
+            }
+          }
+        }
+      }
+      
+      // Gérer la réapparition des abeilles capturées
+      if (a.type === 'abeille' && a.capturee) {
+        a.timerReapparition -= dt;
+        if (a.timerReapparition <= 0) {
+          // L'abeille réapparaît ailleurs : choisir une nouvelle position aléatoire
+          a.capturee = false;
+          a.x = (Math.random() - 0.5) * TAILLE_MONDE * 0.8;
+          a.z = (Math.random() - 0.5) * TAILLE_MONDE * 0.8;
+          a.cibleFleur = null;
+          if (a.fleursRecentes) a.fleursRecentes.clear();
+        } else {
+          // L'abeille est capturée : la masquer en la déplaçant très loin ou en la rendant invisible
+          a.group.visible = false;
+          continue;  // passer à l'animal suivant
+        }
+      } else if (a.type === 'abeille') {
+        a.group.visible = true;  // s'assurer que l'abeille est visible
+      }
+      
       if (a.type === 'lievre') {
         // --- Lièvre : au sol, fuite si le joueur approche ---
         a.timer -= dt;
@@ -1175,6 +1370,252 @@
           a.group.rotation.x = 0;  // tête normale
         }
 
+      } else if (a.type === 'cerf') {
+        // --- Cerf : élégant, rapide, fugue à moyenne distance ---
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 12) {
+            a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.4;
+            a.timer = 0.8 + Math.random() * 1.2;
+          } else {
+            a.angle += (Math.random() - 0.5) * 1.5;
+            a.timer = 2 + Math.random() * 3;
+          }
+        }
+        const spd = a.vitesse * (a.timer < 0.8 ? 2 : 1);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        a.saut = Math.abs(Math.sin(temps * 6 + a.angle)) * 0.12;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.5 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+
+      } else if (a.type === 'renard') {
+        // --- Renard : rapide, curieux, fuit à courte distance ---
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 8) {
+            a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.6;
+            a.timer = 0.5 + Math.random() * 0.8;
+          } else {
+            a.angle += (Math.random() - 0.5) * 2.5;
+            a.timer = 1.5 + Math.random() * 2.5;
+          }
+        }
+        const spd = a.vitesse * (a.timer < 0.5 ? 2.5 : 1);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        a.saut = Math.abs(Math.sin(temps * 10 + a.angle)) * 0.1;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.35 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+
+      } else if (a.type === 'loup') {
+        // --- Loup : rapide, territorial, observe le joueur ---
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 15) {
+            // le loup observe ou fuit selon la distance
+            if (dist < 6) {
+              a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.5;
+              a.timer = 0.7 + Math.random() * 1;
+            } else {
+              // observe sans fuir
+              a.angle = Math.atan2(-dz, -dx) + (Math.random() - 0.5) * 0.3;
+              a.timer = 1 + Math.random() * 2;
+            }
+          } else {
+            a.angle += (Math.random() - 0.5) * 2;
+            a.timer = 2 + Math.random() * 3;
+          }
+        }
+        const spd = a.vitesse * (a.timer < 0.7 ? 2.2 : 1);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        a.saut = Math.abs(Math.sin(temps * 7 + a.angle)) * 0.15;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.45 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+
+      } else if (a.type === 'rat') {
+        // --- Rat : rapide, fugue à courte distance, niche au sol ---
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 5) {
+            a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.8;
+            a.timer = 0.3 + Math.random() * 0.5;
+          } else {
+            a.angle += (Math.random() - 0.5) * 3.5;
+            a.timer = 0.8 + Math.random() * 1.5;
+          }
+        }
+        const spd = a.vitesse * (a.timer < 0.3 ? 3 : 1);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        a.saut = Math.abs(Math.sin(temps * 14 + a.angle)) * 0.06;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.12 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+
+      } else if (a.type === 'grenouille') {
+        // --- Grenouille : saute par bonds, tente d'attraper les abeilles/papillons ---
+        a.timer -= dt;
+        
+        // Cherche une proie proche (abeille ou papillon) à attraper
+        let proie = null;
+        let distProie = Infinity;
+        
+        // Essaie d'abord les papillons, puis les abeilles
+        for (const p of papillons) {
+          const dx = p.x - a.x, dz = p.z - a.z;
+          const d = Math.hypot(dx, dz);
+          if (d < distProie && d < 6) {  // proie à moins de 6 mètres
+            distProie = d;
+            proie = { x: p.x, z: p.z, type: 'papillon' };
+          }
+        }
+        for (const ab of animaux) {
+          if (ab.type !== 'abeille' || ab.capturee) continue;
+          const dx = ab.x - a.x, dz = ab.z - a.z;
+          const d = Math.hypot(dx, dz);
+          if (d < distProie && d < 6) {
+            distProie = d;
+            proie = { x: ab.x, z: ab.z, type: 'abeille' };
+          }
+        }
+        
+        if (proie && a.timer <= 0) {
+          // La grenouille saute vers la proie !
+          a.angle = Math.atan2(proie.z - a.z, proie.x - a.x);
+          a.timer = 0.8 + Math.random() * 0.5;  // bond rapide
+          a.saut = 0.5 + Math.random() * 0.3;  // bond plus haut pour attraper
+          
+          // 1 chance sur 3 que la grenouille attrape l'insecte
+          if (Math.random() < 1/3) {
+            // Capture réussie ! L'insecte réapparaît loin de sa position
+            if (proie.type === 'papillon') {
+              // Pour un papillon : réapparaître sur une fleur éloignée
+              reapparaitrePapillon(proie);
+            } else if (proie.type === 'abeille') {
+              // Pour une abeille : la marquer comme capturée et la faire réapparaître ailleurs
+              proie.capturee = true;
+              proie.timerReapparition = 5 + Math.random() * 10;  // réapparaît dans 5-15 secondes
+            }
+          }
+        } else if (a.timer <= 0) {
+          // saut aléatoire
+          a.angle += (Math.random() - 0.5) * 4;
+          a.timer = 1.5 + Math.random() * 2;
+          a.saut = 0.3 + Math.random() * 0.2;  // bond plus haut
+        }
+        
+        const spd = a.vitesse * (a.timer > 1.3 ? 1.5 : 0.5);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        
+        // saut en cloche (plus haut si la grenouille saute vers une proie)
+        const phaseSaut = Math.sin(temps * 3 + a.angle);
+        const hauteurSaut = proie ? 0.4 : 0.25;
+        a.saut = Math.max(0, phaseSaut) * hauteurSaut;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.1 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+
+      } else if (a.type === 'abeille') {
+        // --- Abeille : butine comme le papillon, vole entre les fleurs ---
+        a.timer -= dt;
+        
+        // choisit une nouvelle fleur cible quand le timer expire
+        if (a.timer <= 0 || !a.cibleFleur) {
+          const cible = fleurProche(a.x, a.z, 8, a.cibleFleur, a.fleursRecentes);
+          if (cible) {
+            // mémorise la fleur visitée (garde les 5 dernières)
+            if (!a.fleursRecentes) a.fleursRecentes = new Set();
+            a.fleursRecentes.add(a.cibleFleur);
+            if (a.fleursRecentes.size > 5) {
+              const it = a.fleursRecentes.values().next();
+              if (!it.done) a.fleursRecentes.delete(it.value);
+            }
+            a.cibleFleur = cible;
+            
+            // durée du butinage : plus longue si le joueur est loin
+            const distJoueur = Math.hypot(a.x - joueur.x, a.z - joueur.z);
+            const baseButinage = distJoueur > 15 ? 4 + Math.random() * 6 : 1 + Math.random() * 2;
+            a.timer = baseButinage;
+          } else {
+            // pas de fleur proche : dérive aléatoirement
+            a.cibleFleur = null;
+            a.timer = 0.5 + Math.random();
+          }
+        }
+        
+        // déplacement vers la cible (ou dérive) avec lissage
+        let tx, tz;
+        if (a.cibleFleur) {
+          tx = a.cibleFleur.x;
+          tz = a.cibleFleur.z;
+        } else {
+          // dérive sinusoïdale
+          tx = a.x + Math.sin(temps * 0.7 + a.angle) * 2;
+          tz = a.z + Math.cos(temps * 0.5 + a.angle) * 2;
+        }
+        
+        const dx = tx - a.x, dz = tz - a.z;
+        const dist = Math.hypot(dx, dz);
+        
+        // lissage du mouvement (plus fluide pour les abeilles)
+        if (dist > 0.05) {
+          const spd = a.vitesse * dt * 0.6;  // réduit la vitesse de 40%
+          const nouveauX = a.x + (dx / dist) * spd;
+          const nouveauZ = a.z + (dz / dist) * spd;
+          // interpolation exponentielle pour un mouvement encore plus fluide
+          a.x = a.x + (nouveauX - a.x) * 0.15;
+          a.z = a.z + (nouveauZ - a.z) * 0.15;
+        }
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        
+        // hauteur : vole au-dessus des fleurs, avec ondulation réduite pendant le butinage
+        const ySol = hauteurSol(a.x, a.z);
+        const yCible = a.cibleFleur ? a.cibleFleur.y + 0.25 : ySol + 0.8;
+        a.group.position.y += (yCible - a.group.position.y) * dt * 2;
+        
+        // ondulation réduite quand l'abeille butine
+        const enButinage = a.cibleFleur && dist < 0.3;
+        const amplitudeOndulation = enButinage ? 0.05 : 0.15;
+        const ondulation = Math.sin(temps * 15 + a.angle) * amplitudeOndulation;
+        a.group.position.set(a.x, a.group.position.y + ondulation, a.z);
+        
+        // orientation : regarde dans sa direction de déplacement
+        if (dist > 0.1) {
+          const angleCible = Math.atan2(dx, dz);
+          let diffAngle = angleCible - a.group.rotation.y;
+          // interpolation angulaire pour éviter les rotations brusques
+          while (diffAngle > Math.PI) diffAngle -= 2 * Math.PI;
+          while (diffAngle < -Math.PI) diffAngle += 2 * Math.PI;
+          a.group.rotation.y += diffAngle * 0.1;
+        }
+        
+        // battement d'ailes rapide (rotation Z oscillante)
+        a.group.rotation.z = Math.sin(temps * 30) * 0.3;
+
       } else if (a.type === 'biche') {
         // --- Biche : élégante, fugue vite si joueur proche, reste ailleurs ---
         a.timer -= dt;
@@ -1196,9 +1637,9 @@
         a.z += Math.sin(a.angle) * spd * dt;
         a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
         a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
-        // galop élégant
-        a.saut = Math.abs(Math.sin(temps * 6 + a.angle)) * 0.2;
-        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.5 + a.saut, a.z);
+        // galop élégant (réduit pour que la biche touche le sol)
+        a.saut = Math.abs(Math.sin(temps * 6 + a.angle)) * 0.05;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.05 + a.saut, a.z);
         a.group.rotation.y = -a.angle + Math.PI / 2;
         // léger balancement de la tête
         a.group.rotation.x = Math.sin(temps * 3 + a.angle) * 0.05;
@@ -1773,21 +2214,71 @@
   // ============================================================
   //  CIEL : étoiles + soleil/lune visibles + cycle jour/nuit
   // ============================================================
-  // Étoiles
-  const etoilesGeo = new THREE.BufferGeometry();
-  const etoilesPos = new Float32Array(NB_ETOILES * 3);
-  for (let i = 0; i < NB_ETOILES; i++) {
-    const theta = Math.random() * Math.PI * 2;
-    const phi = Math.acos(Math.random() * 0.95); // hémisphère supérieur
-    const r = 400;
-    etoilesPos[i * 3]     = r * Math.sin(phi) * Math.cos(theta);
-    etoilesPos[i * 3 + 1] = r * Math.cos(phi) + 10;
-    etoilesPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+  // Étoiles : 3 couches (petites nombreuses, moyennes, brillantes) + scintillement
+  function creerCoucheEtoiles(nb, taille, opaciteMax) {
+    const geo = new THREE.BufferGeometry();
+    const pos = new Float32Array(nb * 3);
+    const couleurs = new Float32Array(nb * 3);
+    for (let i = 0; i < nb; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(Math.random() * 0.95); // hémisphère supérieur
+      const r = 400;
+      pos[i * 3]     = r * Math.sin(phi) * Math.cos(theta);
+      pos[i * 3 + 1] = r * Math.cos(phi) + 10;
+      pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+      // teintes variées : blanc bleuté, blanc chaud, jaune, rougeâtre
+      const teinte = Math.random();
+      if (teinte < 0.6) { couleurs[i*3] = 0.85; couleurs[i*3+1] = 0.9; couleurs[i*3+2] = 1.0; }       // blanc bleuté
+      else if (teinte < 0.8) { couleurs[i*3] = 1.0; couleurs[i*3+1] = 0.95; couleurs[i*3+2] = 0.8; }   // blanc chaud
+      else if (teinte < 0.93) { couleurs[i*3] = 1.0; couleurs[i*3+1] = 0.85; couleurs[i*3+2] = 0.5; }  // jaune
+      else { couleurs[i*3] = 1.0; couleurs[i*3+1] = 0.6; couleurs[i*3+2] = 0.5; }                       // rougeâtre (étoiles Mgéennes)
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(couleurs, 3));
+    const mat = new THREE.PointsMaterial({
+      size: taille, sizeAttenuation: false, vertexColors: true,
+      transparent: true, opacity: 0, depthWrite: false, fog: false
+    });
+    const points = new THREE.Points(geo, mat);
+    scene.add(points);
+    return { points, mat, opaciteMax };
   }
-  etoilesGeo.setAttribute('position', new THREE.BufferAttribute(etoilesPos, 3));
-  const etoilesMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0 });
-  const etoiles = new THREE.Points(etoilesGeo, etoilesMat);
-  scene.add(etoiles);
+
+  const couchesEtoiles = [
+    creerCoucheEtoiles(700, 1.2, 0.9),   // petites étoiles nombreuses
+    creerCoucheEtoiles(150, 2.2, 1.0),  // moyennes
+    creerCoucheEtoiles(30, 3.5, 1.0)     // brillantes, scintillent fort
+  ];
+
+  // Voie lactée : bande diffuse d'étoiles très petites le long d'un grand cercle
+  const voieLacteeGeo = new THREE.BufferGeometry();
+  const NB_VL = 1200;
+  const vlPos = new Float32Array(NB_VL * 3);
+  const vlCol = new Float32Array(NB_VL * 3);
+  for (let i = 0; i < NB_VL; i++) {
+    // grand cercle incliné : angle le long de la bande + dispersion gaussienne large
+    const angle = Math.random() * Math.PI * 2;
+    const dispersion = (Math.random() + Math.random() + Math.random() - 1.5) * 0.18; // ~gaussienne
+    const r = 400;
+    // plan de la voie lactée incliné d'environ 60°
+    const x = r * Math.cos(angle);
+    const yBand = dispersion * r;
+    const zBand = r * Math.sin(angle) * 0.3;
+    const inclinaison = 1.05; // ~60°
+    vlPos[i*3]     = x;
+    vlPos[i*3+1]   = yBand * Math.cos(inclinaison) - zBand * Math.sin(inclinaison) + 10;
+    vlPos[i*3+2]   = yBand * Math.sin(inclinaison) + zBand * Math.cos(inclinaison);
+    const b = 0.5 + Math.random() * 0.5;
+    vlCol[i*3] = 0.8 * b; vlCol[i*3+1] = 0.82 * b; vlCol[i*3+2] = 0.95 * b;
+  }
+  voieLacteeGeo.setAttribute('position', new THREE.BufferAttribute(vlPos, 3));
+  voieLacteeGeo.setAttribute('color', new THREE.BufferAttribute(vlCol, 3));
+  const voieLacteeMat = new THREE.PointsMaterial({
+    size: 1.0, sizeAttenuation: false, vertexColors: true,
+    transparent: true, opacity: 0, depthWrite: false, fog: false
+  });
+  const voieLactee = new THREE.Points(voieLacteeGeo, voieLacteeMat);
+  scene.add(voieLactee);
 
   // Disque solaire et lunaire (avec textures)
   const soleilDisque = new THREE.Mesh(
@@ -1872,9 +2363,19 @@
     // Lampe torche : allumée la nuit (intensité proportionnelle à l'obscurité)
     lampeTorche.intensity = Math.max(0, 1 - jour * 2) * 2.5;
 
-    // Étoiles
-    etoilesMat.opacity = Math.max(0, 1 - jour * 1.5);
-    etoiles.visible = etoilesMat.opacity > 0.01;
+    // Étoiles : opacité selon la nuit + scintillement des couches brillantes
+    const nuitEtoiles = Math.max(0, 1 - jour * 1.5);
+    for (let i = 0; i < couchesEtoiles.length; i++) {
+      const c = couchesEtoiles[i];
+      // scintillement : chaque couche oscille légèrement, les brillantes plus fort
+      let scint = 1;
+      if (i === 2) scint = 0.7 + 0.3 * Math.sin(temps * 3.1);          // brillantes : scintillent fort
+      else if (i === 1) scint = 0.85 + 0.15 * Math.sin(temps * 2.3 + 1); // moyennes
+      c.mat.opacity = c.opaciteMax * nuitEtoiles * scint;
+      c.points.visible = c.mat.opacity > 0.01;
+    }
+    voieLacteeMat.opacity = 0.55 * nuitEtoiles;
+    voieLactee.visible = voieLacteeMat.opacity > 0.01;
 
     return { t, jour };
   }

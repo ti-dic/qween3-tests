@@ -41,9 +41,13 @@ Une petite forêt explorable en vue subjective, tenue dans **un seul fichier HTM
 - **Comportement butineur** : chaque papillon choisit une fleur cible proche (< 8 m), vole vers elle (interpolation douce de la hauteur), butine 1.5–4.5 s, puis repart vers une autre fleur
 - Battement d'ailes 8–14 Hz, ondulation sinusoïdale, orientation vers la direction de vol
 
-### Animaux au sol (16, meshes 3D)
+### Animaux au sol (24, modèles 3D GLB + primitives)
+- **Modèles 3D réels** (Quaternius Ultimate Animated Animal Pack, CC0) : cerf, renard, loup, rat, grenouille, abeille — chargés depuis `models/*.glb` via GLTFLoader
 - **Lièvres** : corps allongé, ventre clair, longues oreilles dressées, yeux, queue ronde. Dérivent au sol, **fuitent à 2.5× quand le joueur approche (< 6 m)**
 - **Écureuils** : corps, ventre, oreilles pointues, **queue en panache** caractéristique. Cycle de vie en 4 états : errance au sol → 30 % de chance de gravir un arbre proche (< 8 m) → escalade du tronc (2.2 m/s jusqu'à 2.5 m) → observation (1.5–4.5 s, tangage) → descente (3 m/s) → retour au sol
+- **Sangliers** : corps massif, tête avec groin, défenses. Fouinent au sol (tête penchée, groin qui remue)
+- **Souris** : petites, oreilles rondes, queue fine. Dérivent rapidement au sol
+- **Biches** : corps élancé, bois (50 % de chance), queue courte. Vitesse élevée (2–3.5 m/s)
 
 ## 🌙 Ciel et cycle jour/nuit
 
@@ -100,6 +104,14 @@ python3 -m http.server 8080
 ```
 
 Three.js est servi en local (`three.min.js`, 603 Ko) : la page fonctionne **hors ligne** une fois chargée.
+
+## 📦 Dépendances
+
+- **Three.js r128** (`three.min.js`, 603 Ko) : moteur 3D
+- **GLTFLoader** (`GLTFLoader.js`, 95 Ko) : chargeur de modèles glTF/GLB
+- **Modèles 3D d'animaux** (`models/*.glb`, ~3.5 Mo total) : Quaternius Ultimate Animated Animal Pack (CC0)
+  - Deer.glb (647 Ko), Fox.glb (577 Ko), Wolf.glb (595 Ko)
+  - Rat.glb (538 Ko), Frog.glb (574 Ko), Bee.glb (189 Ko)
 
 ## 📝 Notes techniques
 
