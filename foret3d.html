@@ -1,0 +1,1978 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Promenade en forêt 3D</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; height: 100%; background: #000; }
+  #hud {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.55); color: #fff; font-family: system-ui, sans-serif;
+    text-align: center; cursor: pointer; z-index: 10; transition: opacity .4s;
+  }
+  #hud .box { max-width: 420px; padding: 24px 32px; border: 1px solid rgba(255,255,255,.25); border-radius: 12px; background: rgba(10,25,10,.7); }
+  #hud h1 { margin: 0 0 12px; font-size: 22px; }
+  #hud p { margin: 6px 0; font-size: 15px; line-height: 1.5; }
+  #hud .keys { font-size: 13px; opacity: .8; }
+  #hud.hidden { opacity: 0; pointer-events: none; }
+  #info {
+    position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    color: rgba(255,255,255,.75); font-family: system-ui, sans-serif; font-size: 13px;
+    text-shadow: 0 1px 3px #000; z-index: 5; user-select: none; text-align: center;
+  }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div class="box">
+    <h1>🌲 Promenade en forêt</h1>
+    <p><b>Cliquez pour entrer dans la forêt</b></p>
+    <p class="keys">
+      Z/W/Q/S ou flèches : se déplacer<br>
+      Souris : regarder autour de soi<br>
+      Maj : courir &nbsp;·&nbsp; Échap : libérer la souris<br>
+      Le cycle jour/nuit est automatique (~4 min par jour)
+    </p>
+  </div>
+</div>
+<div id="info"></div>
+
+<script src="three.min.js"></script>
+<script src="GLTFLoader.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ---------- Réglages ----------
+  const TAILLE_MONDE = 220;
+  const NB_ARBRRES   = 850;          // forêt très dense
+  const NB_BUISSSONS = 260;
+  const NB_FLEURS    = 400;
+  const NB_ROCHERS   = 40;
+  const RAYON_JEU    = TAILLE_MONDE / 2 - 6;
+  const DUREE_JOUR   = 240;          // secondes pour un cycle jour/nuit complet
+  const NB_FEUILLES  = 180;
+  const NB_ETOILES   = 900;
+  const NB_NUAGES    = 26;
+  const NB_LUCIOLES  = 40;            // lucioles vertes lumineuses la nuit
+
+  // ---------- Modèles 3D d'animaux (GLB) ----------
+  const modelesAnimaux = {};  // stocke les modèles chargés : { cerf: GLTF, fongine: GLTF, ... }
+  let modelesCharges = 0;
+  const NB_MODELES_TOTAL = 6;  // Deer, Fox, Wolf, Rat, Frog, Bee
+
+  function chargerModeleGLB(nom, url) {
+    const loader = new THREE.GLTFLoader();
+    loader.load(url, (gltf) => {
+      modelesAnimaux[nom] = gltf;
+      modelesCharges++;
+      console.log('Modèle chargé : ' + nom + ' (' + modelesCharges + '/' + NB_MODELES_TOTAL + ')');
+    }, undefined, (error) => {
+      console.error('Erreur chargement modèle ' + nom + ':', error);
+    });
+  }
+
+  // Chargement des modèles au démarrage
+  chargerModeleGLB('cerf', 'models/Deer.glb');
+  chargerModeleGLB('renard', 'models/Fox.glb');
+  chargerModeleGLB('loup', 'models/Wolf.glb');
+  chargerModeleGLB('rat', 'models/Rat.glb');
+  chargerModeleGLB('grenouille', 'models/Frog.glb');
+  chargerModeleGLB('abeille', 'models/Bee.glb');
+
+  // Hasard stable pour les textures
+  function mulberry32(a) {
+    return function() {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  // ---------- Textures procédurales ----------
+  function textureEcorce() {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 128;
+    const g = c.getContext('2d'); const rnd = mulberry32(42);
+    g.fillStyle = '#6b4a2b'; g.fillRect(0, 0, 64, 128);
+    for (let i = 0; i < 260; i++) {
+      const x = rnd() * 64, y = rnd() * 128;
+      const l = 6 + rnd() * 18;
+      g.strokeStyle = 'rgba(' + (40 + rnd() * 50 | 0) + ',' + (25 + rnd() * 30 | 0) + ',' + (10 + rnd() * 15 | 0) + ',' + (0.25 + rnd() * 0.4) + ')';
+      g.lineWidth = 1 + rnd() * 2;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + (rnd() - 0.5) * 4, y + l); g.stroke();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  }
+
+  function textureHerbe() {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+    const g = c.getContext('2d'); const rnd = mulberry32(7);
+    g.fillStyle = '#4a7a34'; g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 5000; i++) {
+      const x = rnd() * 256, y = rnd() * 256;
+      const teinte = rnd();
+      g.fillStyle = teinte < 0.5
+        ? 'rgba(' + (50 + rnd() * 40 | 0) + ',' + (100 + rnd() * 60 | 0) + ',' + (35 + rnd() * 30 | 0) + ',0.5)'
+        : 'rgba(' + (90 + rnd() * 50 | 0) + ',' + (130 + rnd() * 50 | 0) + ',' + (45 + rnd() * 30 | 0) + ',0.4)';
+      g.fillRect(x, y, 1 + rnd() * 2, 1 + rnd() * 3);
+    }
+    // quelques taches de terre
+    for (let i = 0; i < 40; i++) {
+      g.fillStyle = 'rgba(90,70,45,' + (0.08 + rnd() * 0.12) + ')';
+      g.beginPath(); g.arc(rnd() * 256, rnd() * 256, 4 + rnd() * 14, 0, Math.PI * 2); g.fill();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(24, 24);
+    return t;
+  }
+
+  function textureFeuille() {
+    const c = document.createElement('canvas'); c.width = 32; c.height = 32;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 32, 32);
+    const grad = g.createRadialGradient(16, 16, 2, 16, 16, 15);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.ellipse(16, 16, 14, 9, 0.6, 0, Math.PI * 2);
+    g.fill();
+    return new THREE.CanvasTexture(c);
+  }
+
+  // Texture de feuillage dense (pour sapins et buissons) : petites feuilles superposées
+  function textureFeuillage() {
+    const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    const g = c.getContext('2d'); const rnd = mulberry32(555);
+    g.fillStyle = '#2e6b2e'; g.fillRect(0, 0, 128, 128);
+    // centaines de petites feuilles vertes variées
+    for (let i = 0; i < 600; i++) {
+      const x = rnd() * 128, y = rnd() * 128;
+      const r = 2 + rnd() * 5;
+      const teinte = rnd();
+      g.fillStyle = teinte < 0.4
+        ? 'rgba(' + (30 + rnd() * 30 | 0) + ',' + (90 + rnd() * 50 | 0) + ',' + (30 + rnd() * 25 | 0) + ',0.8)'
+        : teinte < 0.7
+        ? 'rgba(' + (50 + rnd() * 40 | 0) + ',' + (110 + rnd() * 60 | 0) + ',' + (40 + rnd() * 30 | 0) + ',0.7)'
+        : 'rgba(' + (70 + rnd() * 50 | 0) + ',' + (130 + rnd() * 50 | 0) + ',' + (50 + rnd() * 30 | 0) + ',0.6)';
+      g.beginPath();
+      g.ellipse(x, y, r, r * (0.5 + rnd() * 0.5), rnd() * Math.PI, 0, Math.PI * 2);
+      g.fill();
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  }
+
+  // Texture de fronde de fougère : pinnée avec folioles symétriques
+  function textureFougere() {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 256;
+    const g = c.getContext('2d'); const rnd = mulberry32(777);
+    g.clearRect(0, 0, 64, 256);
+    // nervure centrale
+    g.strokeStyle = 'rgba(60,100,40,0.9)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(32, 250); g.lineTo(32, 10); g.stroke();
+    // folioles de chaque côté, plus grandes en bas
+    for (let i = 0; i < 22; i++) {
+      const y = 240 - i * 10.5;
+      const taille = 4 + (1 - i / 22) * 22; // décroît vers le haut
+      for (const cote of [-1, 1]) {
+        g.fillStyle = 'rgba(' + (45 + rnd() * 35 | 0) + ',' + (105 + rnd() * 55 | 0) + ',' + (35 + rnd() * 30 | 0) + ',0.9)';
+        g.beginPath();
+        g.ellipse(32 + cote * taille * 0.6, y, taille * 0.55, taille * 0.22, cote * 0.5, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    return t;
+  }
+
+  const texFeuillage = textureFeuillage();
+  const texFronge = textureFougere();
+
+  // Lune : disque gris avec cratères + terminateur (ombre de la terre)
+  function textureLune() {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+    const g = c.getContext('2d'); const rnd = mulberry32(1234);
+    // fond gris lunaire
+    const fond = g.createRadialGradient(128, 128, 20, 128, 128, 128);
+    fond.addColorStop(0, '#e8e6df');
+    fond.addColorStop(1, '#b8b6ae');
+    g.fillStyle = fond;
+    g.beginPath(); g.arc(128, 128, 126, 0, Math.PI * 2); g.fill();
+    // mers lunaires (grandes taches sombres)
+    for (let i = 0; i < 5; i++) {
+      const x = 60 + rnd() * 136, y = 60 + rnd() * 136;
+      const r = 18 + rnd() * 30;
+      const mer = g.createRadialGradient(x, y, 2, x, y, r);
+      mer.addColorStop(0, 'rgba(120,118,112,0.55)');
+      mer.addColorStop(1, 'rgba(120,118,112,0)');
+      g.fillStyle = mer;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    // cratères : cercle clair + ombre interne
+    for (let i = 0; i < 90; i++) {
+      const x = rnd() * 256, y = rnd() * 256;
+      const r = 1.5 + rnd() * rnd() * 14;
+      // éclairage venant du haut-gauche
+      const crat = g.createRadialGradient(x - r * 0.3, y - r * 0.3, r * 0.1, x, y, r);
+      crat.addColorStop(0, 'rgba(255,255,250,0.5)');
+      crat.addColorStop(0.6, 'rgba(150,148,140,0.25)');
+      crat.addColorStop(1, 'rgba(90,88,82,0.45)');
+      g.fillStyle = crat;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    // terminateur : ombre sur le bord droit (phase)
+    const term = g.createLinearGradient(180, 0, 256, 0);
+    term.addColorStop(0, 'rgba(10,16,38,0)');
+    term.addColorStop(1, 'rgba(10,16,38,0.85)');
+    g.fillStyle = term;
+    g.beginPath(); g.arc(128, 128, 126, 0, Math.PI * 2); g.fill();
+    const t = new THREE.CanvasTexture(c);
+    return t;
+  }
+
+  // Nuage : amas de blobs flous, alpha variable
+  function textureNuage() {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+    const g = c.getContext('2d'); const rnd = mulberry32(99);
+    g.clearRect(0, 0, 256, 128);
+    const nbBlobs = 14 + Math.floor(rnd() * 8);
+    for (let i = 0; i < nbBlobs; i++) {
+      const x = 40 + rnd() * 176;
+      const y = 50 + rnd() * 40 - Math.sin((x / 256) * Math.PI) * 18; // bosse au centre
+      const r = 14 + rnd() * 26;
+      const blob = g.createRadialGradient(x, y, 1, x, y, r);
+      blob.addColorStop(0, 'rgba(255,255,255,' + (0.5 + rnd() * 0.4) + ')');
+      blob.addColorStop(0.7, 'rgba(240,244,250,' + (0.2 + rnd() * 0.25) + ')');
+      blob.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = blob;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    const t = new THREE.CanvasTexture(c);
+    return t;
+  }
+
+  const texEcorce = textureEcorce();
+  const texHerbe  = textureHerbe();
+  const texFeuille = textureFeuille();
+  const texLune = textureLune();
+  const texNuages = [];
+  for (let i = 0; i < 6; i++) texNuages.push(textureNuage());
+
+  // ---------- Scène de base ----------
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x9fc7e8);
+  scene.fog = new THREE.Fog(0x9fc7e8, 25, 130);
+
+  const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 600);
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  document.body.appendChild(renderer.domElement);
+
+  // ---------- Lumières ----------
+  const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x3d5a2e, 0.75);
+  scene.add(hemi);
+  const soleil = new THREE.DirectionalLight(0xfff2d0, 0.9);
+  soleil.position.set(60, 90, 40);
+  soleil.castShadow = true;
+  soleil.shadow.mapSize.set(2048, 2048);
+  const zone = 90;
+  soleil.shadow.camera.left = -zone; soleil.shadow.camera.right = zone;
+  soleil.shadow.camera.top = zone;   soleil.shadow.camera.bottom = -zone;
+  soleil.shadow.camera.far = 300;
+  scene.add(soleil);
+
+  const luneLumiere = new THREE.DirectionalLight(0x8fa8d8, 0.0);
+  luneLumiere.position.set(-50, 80, -30);
+  scene.add(luneLumiere);
+
+  // Lampe torche : projecteur fixé à la caméra, allumé la nuit
+  const lampeTorche = new THREE.SpotLight(0xfff5e0, 0, 25, Math.PI / 7, 0.3, 1.5);
+  lampeTorche.position.set(0, 0, 0);
+  lampeTorche.target.position.set(0, 0, -1);
+  camera.add(lampeTorche);
+  camera.add(lampeTorche.target);
+  scene.add(camera);
+
+  // ---------- Sol ----------
+  const SEG = 96;
+  const solGeo = new THREE.PlaneGeometry(TAILLE_MONDE, TAILLE_MONDE, SEG, SEG);
+  solGeo.rotateX(-Math.PI / 2);
+  const pos = solGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const h = Math.sin(x * 0.06) * Math.cos(z * 0.05) * 0.8
+            + Math.sin(x * 0.15 + 2) * 0.25
+            + Math.cos(z * 0.11) * 0.25;
+    pos.setY(i, h);
+  }
+  solGeo.computeVertexNormals();
+  const solMat = new THREE.MeshLambertMaterial({ map: texHerbe });
+  const sol = new THREE.Mesh(solGeo, solMat);
+  sol.receiveShadow = true;
+  scene.add(sol);
+
+  function hauteurSol(x, z) {
+    return Math.sin(x * 0.06) * Math.cos(z * 0.05) * 0.8
+         + Math.sin(x * 0.15 + 2) * 0.25
+         + Math.cos(z * 0.11) * 0.25;
+  }
+
+  // ---------- Géométries partagées ----------
+  const geoTronc   = new THREE.CylinderGeometry(0.18, 0.32, 1, 7);
+  const geoCone    = new THREE.ConeGeometry(1, 1, 8);
+  const geoSphere  = new THREE.SphereGeometry(1, 8, 6);
+  const geoRocher  = new THREE.DodecahedronGeometry(1, 0);
+  const geoPlanFeuille = new THREE.PlaneGeometry(0.22, 0.14);
+
+  const matTronc   = new THREE.MeshLambertMaterial({ map: texEcorce });
+  const matTronc2  = new THREE.MeshLambertMaterial({ map: texEcorce, color: 0xbba890 });
+  const matFeuille = [0x2e6b2e, 0x3a7d33, 0x27602b, 0x4c8a3c].map(c => new THREE.MeshLambertMaterial({ color: c, map: texFeuillage }));
+  const matFeuilleMort = new THREE.MeshLambertMaterial({ color: 0x8a7a3a });
+  const matRocher   = new THREE.MeshLambertMaterial({ color: 0x8d8d85 });
+  const matFleur    = [0xd94f6b, 0xe8c84a, 0xffffff, 0x9a6bd9, 0xe07a2e].map(c => new THREE.MeshLambertMaterial({ color: c }));
+  const matFougere  = new THREE.MeshLambertMaterial({ map: texFronge, transparent: true, side: THREE.DoubleSide, alphaTest: 0.1 });
+
+  // ---------- Arbres ----------
+  const arbres = [];
+  function placementLibre(x, z, minDist) {
+    for (const a of arbres) {
+      const dx = a.x - x, dz = a.z - z;
+      if (dx * dx + dz * dz < minDist * minDist) return false;
+    }
+    return true;
+  }
+
+  function creeArbre(x, z, conifere) {
+    const g = new THREE.Group();
+    const h = 0.8 + Math.random() * 0.7;
+    const troncH = 2.2 * h + Math.random() * 1.2;
+    const tronc = new THREE.Mesh(geoTronc, Math.random() < 0.5 ? matTronc : matTronc2);
+    tronc.scale.set(h, troncH, h);
+    tronc.position.y = troncH / 2;
+    tronc.castShadow = true;
+    g.add(tronc);
+
+    if (conifere) {
+      const mat = matFeuille[Math.floor(Math.random() * matFeuille.length)];
+      let y = troncH * 0.55;
+      let rayon = 1.5 * h, hauteur = 2.2 * h;
+      for (let i = 0; i < 3; i++) {
+        const c = new THREE.Mesh(geoCone, mat);
+        c.scale.set(rayon, hauteur, rayon);
+        c.position.y = y + hauteur / 2;
+        c.castShadow = true;
+        g.add(c);
+        y += hauteur * 0.45;
+        rayon *= 0.72; hauteur *= 0.8;
+      }
+    } else {
+      const mat = matFeuille[Math.floor(Math.random() * matFeuille.length)];
+      const n = 2 + Math.floor(Math.random() * 2);
+      for (let i = 0; i < n; i++) {
+        const s = new THREE.Mesh(geoSphere, mat);
+        const r = (1.1 + Math.random() * 0.7) * h;
+        s.scale.set(r, r * (0.8 + Math.random() * 0.4), r);
+        s.position.set((Math.random() - 0.5) * 1.2, troncH + r * 0.4 + i * 0.5, (Math.random() - 0.5) * 1.2);
+        s.castShadow = true;
+        g.add(s);
+      }
+    }
+
+    g.position.set(x, hauteurSol(x, z), z);
+    g.rotation.y = Math.random() * Math.PI * 2;
+    scene.add(g);
+    arbres.push({ x, z, r: 0.55 * h });
+  }
+
+  const CLAIRIERE = 7;
+  let places = 0, essais = 0;
+  while (places < NB_ARBRRES && essais < NB_ARBRRES * 30) {
+    essais++;
+    const x = (Math.random() - 0.5) * TAILLE_MONDE * 0.92;
+    const z = (Math.random() - 0.5) * TAILLE_MONDE * 0.92;
+    if (Math.hypot(x, z) < CLAIRIERE) continue;
+    if (!placementLibre(x, z, 1.7)) continue;   // plus serré : forêt dense
+    creeArbre(x, z, Math.random() < 0.55);
+    places++;
+  }
+
+  // ---------- Buissons (forme organique : plusieurs sphères déformées) ----------
+  function creeBuisson(x, z) {
+    const g = new THREE.Group();
+    const nbSpheres = 3 + Math.floor(Math.random() * 4);
+    const mat = matFeuille[Math.floor(Math.random() * matFeuille.length)];
+    for (let i = 0; i < nbSpheres; i++) {
+      const s = new THREE.Mesh(geoSphere, mat);
+      const r = 0.25 + Math.random() * 0.4;
+      s.scale.set(r * (0.8 + Math.random() * 0.4), r * (0.6 + Math.random() * 0.5), r * (0.8 + Math.random() * 0.4));
+      s.position.set(
+        (Math.random() - 0.5) * 0.6,
+        r * 0.4 + Math.random() * 0.3,
+        (Math.random() - 0.5) * 0.6
+      );
+      s.castShadow = true;
+      g.add(s);
+    }
+    g.position.set(x, hauteurSol(x, z), z);
+    g.rotation.y = Math.random() * Math.PI * 2;
+    scene.add(g);
+  }
+
+  for (let i = 0; i < NB_BUISSSONS; i++) {
+    const x = (Math.random() - 0.5) * TAILLE_MONDE * 0.9;
+    const z = (Math.random() - 0.5) * TAILLE_MONDE * 0.9;
+    if (Math.hypot(x, z) < CLAIRIERE * 0.6) continue;
+    creeBuisson(x, z);
+  }
+
+  // ---------- Fougères (vraies frondes pennées texturées) ----------
+  const NB_FOUGERES = 200;
+  const geoFronde = new THREE.PlaneGeometry(0.35, 1.4);
+  function creeFougere(x, z) {
+    const g = new THREE.Group();
+    const nbFrondes = 6 + Math.floor(Math.random() * 5);
+    for (let i = 0; i < nbFrondes; i++) {
+      const fronde = new THREE.Mesh(geoFronde, matFougere);
+      const angle = (i / nbFrondes) * Math.PI * 2 + Math.random() * 0.4;
+      const dist = 0.1 + Math.random() * 0.15;
+      fronde.position.set(Math.cos(angle) * dist, 0.5 + Math.random() * 0.3, Math.sin(angle) * dist);
+      fronde.rotation.set(
+        -0.5 - Math.random() * 0.5,           // inclinaison vers l'extérieur
+        angle + Math.PI / 2,                   // orientation radiale
+        (Math.random() - 0.5) * 0.3
+      );
+      const ech = 0.7 + Math.random() * 0.6;
+      fronde.scale.set(ech, ech, 1);
+      fronde.castShadow = true;
+      g.add(fronde);
+    }
+    g.position.set(x, hauteurSol(x, z), z);
+    scene.add(g);
+  }
+
+  for (let i = 0; i < NB_FOUGERES; i++) {
+    const x = (Math.random() - 0.5) * TAILLE_MONDE * 0.88;
+    const z = (Math.random() - 0.5) * TAILLE_MONDE * 0.88;
+    if (Math.hypot(x, z) < CLAIRIERE * 0.5) continue;
+    creeFougere(x, z);
+  }
+
+  // ---------- Fleurs 3D (pétales + cœur, tige) ----------
+  const geoPetale = new THREE.SphereGeometry(0.5, 6, 4);
+  const geoCoeurFleur = new THREE.SphereGeometry(0.3, 6, 6);
+  const geoTigeFleur = new THREE.CylinderGeometry(0.02, 0.02, 1, 4);
+  const matTige = new THREE.MeshLambertMaterial({ color: 0x3a6b2a });
+  const matCoeur = new THREE.MeshLambertMaterial({ color: 0xe8c84a });
+
+  function creeFleur3D(x, z) {
+    const g = new THREE.Group();
+    const matPetales = matFleur[Math.floor(Math.random() * matFleur.length)];
+    const nbPetales = 5 + Math.floor(Math.random() * 3);
+    const rPetales = 0.06 + Math.random() * 0.05;
+
+    // pétales en couronne
+    for (let i = 0; i < nbPetales; i++) {
+      const petale = new THREE.Mesh(geoPetale, matPetales);
+      const angle = (i / nbPetales) * Math.PI * 2;
+      petale.scale.set(rPetales, rPetales * 0.4, rPetales * 1.4);
+      petale.position.set(Math.cos(angle) * rPetales * 1.2, 0, Math.sin(angle) * rPetales * 1.2);
+      petale.rotation.y = -angle;
+      g.add(petale);
+    }
+    // cœur
+    const coeur = new THREE.Mesh(geoCoeurFleur, matCoeur);
+    coeur.scale.setScalar(rPetales * 0.7);
+    coeur.position.y = rPetales * 0.3;
+    g.add(coeur);
+    // tige
+    const tige = new THREE.Mesh(geoTigeFleur, matTige);
+    const hauteurTige = 0.15 + Math.random() * 0.2;
+    tige.scale.y = hauteurTige;
+    tige.position.y = -hauteurTige / 2;
+    g.add(tige);
+
+    g.position.set(x, hauteurSol(x, z) + 0.12 + Math.random() * 0.1, z);
+    g.rotation.y = Math.random() * Math.PI * 2;
+    scene.add(g);
+    return { x, z, y: g.position.y };
+  }
+
+  const fleurs = [];
+  for (let i = 0; i < NB_FLEURS; i++) {
+    const x = (Math.random() - 0.5) * TAILLE_MONDE * 0.9;
+    const z = (Math.random() - 0.5) * TAILLE_MONDE * 0.9;
+    if (Math.hypot(x, z) < CLAIRIERE * 0.4) continue;
+    fleurs.push(creeFleur3D(x, z));
+  }
+
+  for (let i = 0; i < NB_ROCHERS; i++) {
+    const x = (Math.random() - 0.5) * TAILLE_MONDE * 0.9;
+    const z = (Math.random() - 0.5) * TAILLE_MONDE * 0.9;
+    const r = new THREE.Mesh(geoRocher, matRocher);
+    const s = 0.25 + Math.random() * 0.7;
+    r.scale.set(s * (0.8 + Math.random() * 0.5), s * 0.7, s);
+    r.rotation.set(Math.random(), Math.random() * Math.PI, Math.random() * 0.4);
+    r.position.set(x, hauteurSol(x, z) + s * 0.2, z);
+    r.castShadow = true;
+    scene.add(r);
+  }
+
+  // ---------- Oiseaux visibles (sprites qui volent en cercle) ----------
+  // ---------- Oiseaux 3D (vrais meshes, ailes qui pivotent) ----------
+  const geoCorpsOiseau = new THREE.SphereGeometry(0.5, 8, 6);
+  const geoTeteOiseau  = new THREE.SphereGeometry(0.28, 8, 6);
+  const geoBecOiseau   = new THREE.ConeGeometry(0.08, 0.3, 6);
+  // aile : triangle aplati (plan déformé en aile)
+  const geoAile = new THREE.BufferGeometry();
+  geoAile.setAttribute('position', new THREE.Float32BufferAttribute([
+     0,   0,   0,    // épaule (rattaché au corps)
+     1.1, 0.1, -0.15,// bout d'aile avant
+     0.9, 0,   0.35  // bout d'aile arrière
+  ], 3));
+  geoAile.computeVertexNormals();
+
+  const matPlumage = [0x2a2a2a, 0x4a3520, 0x6b6b6b, 0x8a2e2e].map(c =>
+    new THREE.MeshLambertMaterial({ color: c, side: THREE.DoubleSide }));
+  const matVentre = new THREE.MeshLambertMaterial({ color: 0xd8cfc0 });
+  const matBec    = new THREE.MeshLambertMaterial({ color: 0xe8a020 });
+
+  function creeOiseau3D() {
+    const g = new THREE.Group();
+    const mat = matPlumage[Math.floor(Math.random() * matPlumage.length)];
+
+    // corps (allongé)
+    const corps = new THREE.Mesh(geoCorpsOiseau, mat);
+    corps.scale.set(0.55, 0.5, 1.1);
+    g.add(corps);
+
+    // ventre clair
+    const ventre = new THREE.Mesh(geoCorpsOiseau, matVentre);
+    ventre.scale.set(0.4, 0.3, 0.9);
+    ventre.position.set(0, -0.15, 0.05);
+    g.add(ventre);
+
+    // tête
+    const tete = new THREE.Mesh(geoTeteOiseau, mat);
+    tete.position.set(0, 0.22, 0.5);
+    g.add(tete);
+
+    // bec
+    const bec = new THREE.Mesh(geoBecOiseau, matBec);
+    bec.rotation.x = Math.PI / 2;
+    bec.position.set(0, 0.2, 0.82);
+    g.add(bec);
+
+    // ailes : deux meshes symétriques, pivotant autour de l'axe avant (rotation z)
+    const aileG = new THREE.Mesh(geoAile, mat);
+    aileG.position.set(-0.2, 0.1, 0);
+    const aileD = new THREE.Mesh(geoAile, mat);
+    aileD.scale.x = -1;                 // miroir
+    aileD.position.set(0.2, 0.1, 0);
+    g.add(aileG); g.add(aileD);
+
+    // queue
+    const queue = new THREE.Mesh(geoAile, mat);
+    queue.scale.set(0.5, 0.5, 0.8);
+    queue.rotation.y = Math.PI;
+    queue.position.set(0, 0.05, -0.5);
+    g.add(queue);
+
+    g.scale.setScalar(0.8 + Math.random() * 0.5);
+    scene.add(g);
+    return { group: g, aileG, aileD };
+  }
+
+  const oiseaux = [];
+  for (let i = 0; i < 12; i++) {
+    const oiseau = creeOiseau3D();
+    oiseaux.push({
+      ...oiseau,
+      rayon: 15 + Math.random() * 40,
+      hauteur: 8 + Math.random() * 12,
+      vitesse: 0.15 + Math.random() * 0.25,
+      phase: Math.random() * Math.PI * 2,
+      freqBattement: 5 + Math.random() * 4,
+      centreX: (Math.random() - 0.5) * TAILLE_MONDE * 0.7,
+      centreZ: (Math.random() - 0.5) * TAILLE_MONDE * 0.7,
+      // état de chasse : null = vol normal, sinon référence au papillon poursuivi
+      cible: null,
+      timerChasse: 0,
+      // état de repos nocturne : null = en vol, sinon {arbre, hauteur}
+      repos: null
+    });
+  }
+
+  function animerOiseaux(temps, dt, nuit) {
+    for (const o of oiseaux) {
+      let x, y, z;
+
+      // --- REPOS NOCTURNE : l'oiseau est posé dans un arbre, immobile ---
+      if (o.repos) {
+        // le repos se termine au lever du jour (nuit < 0.3)
+        if (nuit < 0.3) {
+          o.repos = null;  // l'oiseau reprend le vol
+        } else {
+          // immobile, ailes repliées (rotation.z = 0), léger mouvement de tête de temps en temps
+          o.aileG.rotation.z = 0;
+          o.aileD.rotation.z = 0;
+          o.group.rotation.z = 0;
+          // petit tics de tête aléatoires
+          if (Math.random() < 0.005) {
+            o.group.rotation.y += (Math.random() - 0.5) * 0.5;
+          }
+          continue;
+        }
+      }
+
+      // --- LA NUIT ARRIVE : un oiseau en vol peut décider de se poser ---
+      if (nuit > 0.6 && !o.repos && Math.random() < 0.003) {
+        const ar = arbreProche(o.group.position.x, o.group.position.z, 30);
+        if (ar) {
+          o.repos = { arbre: ar, hauteur: 2 + Math.random() * 3 };
+          o.group.position.set(ar.x, hauteurSol(ar.x, ar.z) + o.repos.hauteur, ar.z);
+          o.group.rotation.set(0, Math.random() * Math.PI * 2, 0);
+          continue;
+        }
+      }
+
+      if (o.cible) {
+        // --- POURSUITE d'un papillon ---
+        o.timerChasse -= dt;
+        const p = o.cible;
+        const dx = p.x - o.group.position.x;
+        const dy = p.y - o.group.position.y;
+        const dz = p.z - o.group.position.z;
+        const dist = Math.hypot(dx, dy, dz);
+
+        if (dist < 0.5 || o.timerChasse <= 0) {
+          // capture ou abandon : le papillon est "mangé", on le fait réapparaître ailleurs
+          if (dist < 0.5) {
+            // capture : le papillon disparaît et réapparaît sur une autre fleur plus loin
+            reapparaitrePapillon(p);
+          }
+          o.cible = null;
+          o.timerChasse = 0;
+        } else {
+          // poursuite : vole vers le papillon, un peu plus vite que lui
+          const spd = 4.5 * dt;  // vitesse de poursuite
+          o.group.position.x += (dx / dist) * spd;
+          o.group.position.y += (dy / dist) * spd;
+          o.group.position.z += (dz / dist) * spd;
+          // orientation vers la cible
+          o.group.rotation.y = Math.atan2(dx, dz);
+          // battement d'ailes accéléré en poursuite
+          const battement = Math.sin(temps * o.freqBattement * 1.8 * Math.PI * 2 + o.phase) * 1.1;
+          o.aileG.rotation.z = -battement;
+          o.aileD.rotation.z = battement;
+          o.group.rotation.z = 0;
+          continue;  // passe au suivant, on ne fait pas le vol circulaire
+        }
+      }
+
+      // --- VOL NORMAL en cercle ---
+      // parfois, un oiseau en vol normal décide de chasser un papillon proche
+      if (!o.cible && Math.random() < 0.002) {  // ~0.2% par frame
+        const papillonProche = papillonProche(o.group.position.x, o.group.position.z, 12);
+        if (papillonProche) {
+          o.cible = papillonProche;
+          o.timerChasse = 3 + Math.random() * 4;  // poursuite de 3 à 7 s max
+        }
+      }
+
+      const a = o.phase + temps * o.vitesse;
+      x = o.centreX + Math.cos(a) * o.rayon;
+      z = o.centreZ + Math.sin(a) * o.rayon;
+      y = o.hauteur + Math.sin(temps * 2 + o.phase) * 0.8;
+      o.group.position.set(x, y, z);
+
+      // orientation : l'oiseau regarde dans sa direction de vol (tangente au cercle)
+      o.group.rotation.y = -a;
+
+      // battement d'ailes
+      const battement = Math.sin(temps * o.freqBattement * Math.PI * 2 + o.phase) * 0.9;
+      o.aileG.rotation.z = -battement;
+      o.aileD.rotation.z = battement;
+
+      // léger roulis dans les virages
+      o.group.rotation.z = Math.sin(temps * o.freqBattement * 0.5 + o.phase) * 0.15;
+    }
+  }
+
+  // Trouve un papillon proche d'une position (cible de chasse)
+  function papillonProche(x, z, distMax) {
+    if (papillons.length === 0) return null;
+    let meilleur = null, meilleureDist = distMax * distMax;
+    for (const p of papillons) {
+      const dx = p.x - x, dz = p.z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < meilleureDist) { meilleureDist = d2; meilleur = p; }
+    }
+    return meilleur;
+  }
+
+  // Fait réapparaître un papillon mangé sur une fleur éloignée
+  function reapparaitrePapillon(p) {
+    // réinitialise la mémoire des fleurs visitées (le papillon "naît" ailleurs)
+    p.fleursRecentes.clear();
+    // choisit une fleur loin de la position actuelle (pas la plus proche)
+    let meilleure = null, meilleureDist = -1;
+    for (const f of fleurs) {
+      const dx = f.x - p.x, dz = f.z - p.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 400 && d2 > meilleureDist) {  // > 20 m
+        meilleureDist = d2; meilleure = f;
+      }
+    }
+    if (meilleure) {
+      p.x = meilleure.x;
+      p.z = meilleure.z;
+      p.y = meilleure.y + 0.3;
+      p.cibleFleur = null;
+      p.timer = 1 + Math.random() * 2;
+    }
+  }
+
+  // ---------- Petits animaux 3D (lièvres, écureuils, sangliers, souris, biches) ----------
+  const geoCorpsAnimal = new THREE.SphereGeometry(0.5, 8, 6);
+  const geoTeteAnimal  = new THREE.SphereGeometry(0.3, 8, 6);
+  const geoOreille     = new THREE.ConeGeometry(0.1, 0.35, 6);
+  const geoQueueEcureuil = new THREE.SphereGeometry(0.35, 8, 6);
+
+  const matFourrureLievre   = new THREE.MeshLambertMaterial({ color: 0x8a7355 });
+  const matVentreAnimal      = new THREE.MeshLambertMaterial({ color: 0xc9bda8 });
+  const matFourrureEcureuil  = new THREE.MeshLambertMaterial({ color: 0xa0522d });
+  const matVentreEcureuil    = new THREE.MeshLambertMaterial({ color: 0xe8dcc8 });
+  const matOeil              = new THREE.MeshBasicMaterial({ color: 0x1a1a1a });
+  const geoOeil              = new THREE.SphereGeometry(0.05, 6, 6);
+
+  // Matériaux pour les nouveaux animaux
+  const matFourrureSanglier  = new THREE.MeshLambertMaterial({ color: 0x3d2817 });
+  const matFourrureSouris    = new THREE.MeshLambertMaterial({ color: 0x9e9e9e });
+  const matVentreSouris      = new THREE.MeshLambertMaterial({ color: 0xe0e0e0 });
+  const matFourrureBiche     = new THREE.MeshLambertMaterial({ color: 0x8b6f47 });
+  const matVentreBiche       = new THREE.MeshLambertMaterial({ color: 0xd4c5a9 });
+  const matBois             = new THREE.MeshLambertMaterial({ color: 0x6b4423 });  // bois de biche
+
+  function creeLievre() {
+    const g = new THREE.Group();
+    // corps allongé
+    const corps = new THREE.Mesh(geoCorpsAnimal, matFourrureLievre);
+    corps.scale.set(0.5, 0.45, 0.85);
+    g.add(corps);
+    // ventre clair
+    const ventre = new THREE.Mesh(geoCorpsAnimal, matVentreAnimal);
+    ventre.scale.set(0.35, 0.25, 0.6);
+    ventre.position.set(0, -0.15, 0.05);
+    g.add(ventre);
+    // tête
+    const tete = new THREE.Mesh(geoTeteAnimal, matFourrureLievre);
+    tete.position.set(0, 0.25, 0.45);
+    g.add(tete);
+    // oreilles (longues, dressées)
+    const oreilleG = new THREE.Mesh(geoOreille, matFourrureLievre);
+    oreilleG.scale.set(0.6, 1.3, 0.6);
+    oreilleG.position.set(-0.12, 0.55, 0.4);
+    oreilleG.rotation.z = 0.15;
+    const oreilleD = new THREE.Mesh(geoOreille, matFourrureLievre);
+    oreilleD.scale.set(0.6, 1.3, 0.6);
+    oreilleD.position.set(0.12, 0.55, 0.4);
+    oreilleD.rotation.z = -0.15;
+    g.add(oreilleG); g.add(oreilleD);
+    // yeux
+    const oeilG = new THREE.Mesh(geoOeil, matOeil);
+    oeilG.position.set(-0.15, 0.3, 0.65);
+    const oeilD = new THREE.Mesh(geoOeil, matOeil);
+    oeilD.position.set(0.15, 0.3, 0.65);
+    g.add(oeilG); g.add(oeilD);
+    // queue courte et ronde
+    const queue = new THREE.Mesh(geoCorpsAnimal, matVentreAnimal);
+    queue.scale.set(0.18, 0.18, 0.18);
+    queue.position.set(0, 0.1, -0.5);
+    g.add(queue);
+    g.scale.setScalar(0.7 + Math.random() * 0.4);
+    scene.add(g);
+    return g;
+  }
+
+  function creeEcureuil() {
+    const g = new THREE.Group();
+    // corps
+    const corps = new THREE.Mesh(geoCorpsAnimal, matFourrureEcureuil);
+    corps.scale.set(0.4, 0.4, 0.7);
+    g.add(corps);
+    // ventre clair
+    const ventre = new THREE.Mesh(geoCorpsAnimal, matVentreEcureuil);
+    ventre.scale.set(0.28, 0.2, 0.5);
+    ventre.position.set(0, -0.14, 0.05);
+    g.add(ventre);
+    // tête
+    const tete = new THREE.Mesh(geoTeteAnimal, matFourrureEcureuil);
+    tete.position.set(0, 0.28, 0.4);
+    g.add(tete);
+    // oreilles pointues
+    const oreilleG = new THREE.Mesh(geoOreille, matFourrureEcureuil);
+    oreilleG.scale.set(0.5, 0.9, 0.5);
+    oreilleG.position.set(-0.1, 0.55, 0.35);
+    const oreilleD = new THREE.Mesh(geoOreille, matFourrureEcureuil);
+    oreilleD.scale.set(0.5, 0.9, 0.5);
+    oreilleD.position.set(0.1, 0.55, 0.35);
+    g.add(oreilleG); g.add(oreilleD);
+    // yeux
+    const oeilG = new THREE.Mesh(geoOeil, matOeil);
+    oeilG.position.set(-0.13, 0.32, 0.6);
+    const oeilD = new THREE.Mesh(geoOeil, matOeil);
+    oeilD.position.set(0.13, 0.32, 0.6);
+    g.add(oeilG); g.add(oeilD);
+    // queue en panache (sphère étirée et courbée en arrière)
+    const queue = new THREE.Mesh(geoQueueEcureuil, matFourrureEcureuil);
+    queue.scale.set(0.35, 0.9, 0.35);
+    queue.position.set(0, 0.35, -0.45);
+    queue.rotation.x = -0.5;
+    g.add(queue);
+    g.scale.setScalar(0.6 + Math.random() * 0.35);
+    scene.add(g);
+    return g;
+  }
+
+  function creeSanglier() {
+    const g = new THREE.Group();
+    // corps massif (sphère aplatie)
+    const corps = new THREE.Mesh(geoCorpsAnimal, matFourrureSanglier);
+    corps.scale.set(0.7, 0.5, 0.9);
+    g.add(corps);
+    // tête massive avec groin
+    const tete = new THREE.Mesh(geoTeteAnimal, matFourrureSanglier);
+    tete.scale.set(0.5, 0.45, 0.6);
+    tete.position.set(0, 0.15, 0.55);
+    g.add(tete);
+    // groin (cylindre pointu)
+    const geoGroin = new THREE.CylinderGeometry(0.08, 0.03, 0.25, 6);
+    const groin = new THREE.Mesh(geoGroin, matFourrureSanglier);
+    groin.rotation.x = Math.PI / 2;
+    groin.position.set(0, 0.1, 0.85);
+    g.add(groin);
+    // défenses (cônes courbés)
+    const geoDefense = new THREE.ConeGeometry(0.03, 0.15, 4);
+    const matDefense = new THREE.MeshLambertMaterial({ color: 0xe8e8e8 });
+    const defenseG = new THREE.Mesh(geoDefense, matDefense);
+    defenseG.position.set(-0.12, 0.05, 0.75);
+    defenseG.rotation.x = -0.3;
+    defenseG.rotation.z = 0.2;
+    const defenseD = new THREE.Mesh(geoDefense, matDefense);
+    defenseD.position.set(0.12, 0.05, 0.75);
+    defenseD.rotation.x = -0.3;
+    defenseD.rotation.z = -0.2;
+    g.add(defenseG); g.add(defenseD);
+    // oreilles pointues dressées
+    const oreilleG = new THREE.Mesh(geoOreille, matFourrureSanglier);
+    oreilleG.scale.set(0.4, 0.7, 0.4);
+    oreilleG.position.set(-0.15, 0.45, 0.4);
+    oreilleG.rotation.z = 0.1;
+    const oreilleD = new THREE.Mesh(geoOreille, matFourrureSanglier);
+    oreilleD.scale.set(0.4, 0.7, 0.4);
+    oreilleD.position.set(0.15, 0.45, 0.4);
+    oreilleD.rotation.z = -0.1;
+    g.add(oreilleG); g.add(oreilleD);
+    // yeux petits et sombres
+    const oeilG = new THREE.Mesh(geoOeil, matOeil);
+    oeilG.scale.setScalar(0.6);
+    oeilG.position.set(-0.18, 0.25, 0.65);
+    const oeilD = new THREE.Mesh(geoOeil, matOeil);
+    oeilD.scale.setScalar(0.6);
+    oeilD.position.set(0.18, 0.25, 0.65);
+    g.add(oeilG); g.add(oeilD);
+    // queue en crochet
+    const queue = new THREE.Mesh(geoOreille, matFourrureSanglier);
+    queue.scale.set(0.15, 0.3, 0.15);
+    queue.position.set(0, 0.2, -0.6);
+    queue.rotation.x = 0.5;
+    g.add(queue);
+    g.scale.setScalar(0.9 + Math.random() * 0.3);
+    scene.add(g);
+    return g;
+  }
+
+  function creeSouris() {
+    const g = new THREE.Group();
+    // corps petit et arrondi
+    const corps = new THREE.Mesh(geoCorpsAnimal, matFourrureSouris);
+    corps.scale.set(0.25, 0.2, 0.35);
+    g.add(corps);
+    // ventre clair
+    const ventre = new THREE.Mesh(geoCorpsAnimal, matVentreSouris);
+    ventre.scale.set(0.18, 0.12, 0.25);
+    ventre.position.set(0, -0.08, 0.05);
+    g.add(ventre);
+    // tête petite
+    const tete = new THREE.Mesh(geoTeteAnimal, matFourrureSouris);
+    tete.scale.set(0.3, 0.25, 0.3);
+    tete.position.set(0, 0.15, 0.25);
+    g.add(tete);
+    // grandes oreilles rondes
+    const geoOreilleSouris = new THREE.SphereGeometry(0.12, 8, 6);
+    const oreilleG = new THREE.Mesh(geoOreilleSouris, matFourrureSouris);
+    oreilleG.scale.set(0.8, 1, 0.3);
+    oreilleG.position.set(-0.12, 0.35, 0.2);
+    const oreilleD = new THREE.Mesh(geoOreilleSouris, matFourrureSouris);
+    oreilleD.scale.set(0.8, 1, 0.3);
+    oreilleD.position.set(0.12, 0.35, 0.2);
+    g.add(oreilleG); g.add(oreilleD);
+    // yeux brillants
+    const oeilG = new THREE.Mesh(geoOeil, matOeil);
+    oeilG.scale.setScalar(0.8);
+    oeilG.position.set(-0.08, 0.2, 0.35);
+    const oeilD = new THREE.Mesh(geoOeil, matOeil);
+    oeilD.scale.setScalar(0.8);
+    oeilD.position.set(0.08, 0.2, 0.35);
+    g.add(oeilG); g.add(oeilD);
+    // queue longue et fine
+    const geoQueueSouris = new THREE.CylinderGeometry(0.015, 0.005, 0.5, 4);
+    const queue = new THREE.Mesh(geoQueueSouris, matFourrureSouris);
+    queue.rotation.x = Math.PI / 2;
+    queue.position.set(0, 0.05, -0.35);
+    g.add(queue);
+    g.scale.setScalar(0.5 + Math.random() * 0.3);
+    scene.add(g);
+    return g;
+  }
+
+  function creeBiche() {
+    const g = new THREE.Group();
+    // corps élancé
+    const corps = new THREE.Mesh(geoCorpsAnimal, matFourrureBiche);
+    corps.scale.set(0.5, 0.6, 0.8);
+    g.add(corps);
+    // ventre clair
+    const ventre = new THREE.Mesh(geoCorpsAnimal, matVentreBiche);
+    ventre.scale.set(0.35, 0.3, 0.5);
+    ventre.position.set(0, -0.2, 0.05);
+    g.add(ventre);
+    // tête fine avec museau pointu
+    const tete = new THREE.Mesh(geoTeteAnimal, matFourrureBiche);
+    tete.scale.set(0.35, 0.4, 0.5);
+    tete.position.set(0, 0.35, 0.5);
+    g.add(tete);
+    // museau (cylindre étiré)
+    const geoMuseau = new THREE.CylinderGeometry(0.06, 0.02, 0.3, 6);
+    const museau = new THREE.Mesh(geoMuseau, matFourrureBiche);
+    museau.rotation.x = Math.PI / 2;
+    museau.position.set(0, 0.3, 0.8);
+    g.add(museau);
+    // grandes oreilles dressées
+    const oreilleG = new THREE.Mesh(geoOreille, matFourrureBiche);
+    oreilleG.scale.set(0.5, 1.2, 0.5);
+    oreilleG.position.set(-0.15, 0.6, 0.4);
+    oreilleG.rotation.z = 0.15;
+    const oreilleD = new THREE.Mesh(geoOreille, matFourrureBiche);
+    oreilleD.scale.set(0.5, 1.2, 0.5);
+    oreilleD.position.set(0.15, 0.6, 0.4);
+    oreilleD.rotation.z = -0.15;
+    g.add(oreilleG); g.add(oreilleD);
+    // yeux grands et expressifs
+    const oeilG = new THREE.Mesh(geoOeil, matOeil);
+    oeilG.scale.setScalar(1.2);
+    oeilG.position.set(-0.15, 0.4, 0.65);
+    const oeilD = new THREE.Mesh(geoOeil, matOeil);
+    oeilD.scale.setScalar(1.2);
+    oeilD.position.set(0.15, 0.4, 0.65);
+    g.add(oeilG); g.add(oeilD);
+    // bois (seulement pour les mâles, 50% de chance)
+    if (Math.random() < 0.5) {
+      const geoBois = new THREE.CylinderGeometry(0.02, 0.01, 0.4, 4);
+      const boisG = new THREE.Mesh(geoBois, matBois);
+      boisG.position.set(-0.1, 0.7, 0.3);
+      boisG.rotation.z = 0.3;
+      const boisD = new THREE.Mesh(geoBois, matBois);
+      boisD.position.set(0.1, 0.7, 0.3);
+      boisD.rotation.z = -0.3;
+      g.add(boisG); g.add(boisD);
+    }
+    // queue courte
+    const queue = new THREE.Mesh(geoOreille, matVentreBiche);
+    queue.scale.set(0.12, 0.2, 0.12);
+    queue.position.set(0, 0.15, -0.5);
+    g.add(queue);
+    g.scale.setScalar(0.8 + Math.random() * 0.4);
+    scene.add(g);
+    return g;
+  }
+
+  const animaux = [];
+  for (let i = 0; i < 24; i++) {
+    // répartition : 25% lièvre, 25% écureuil, 20% sanglier, 20% souris, 10% biche
+    const r = Math.random();
+    let type, group;
+    if (r < 0.25) {
+      type = 'lievre';
+      group = creeLievre();
+    } else if (r < 0.5) {
+      type = 'ecureuil';
+      group = creeEcureuil();
+    } else if (r < 0.7) {
+      type = 'sanglier';
+      group = creeSanglier();
+    } else if (r < 0.9) {
+      type = 'souris';
+      group = creeSouris();
+    } else {
+      type = 'biche';
+      group = creeBiche();
+    }
+    
+    const a = {
+      group,
+      type,
+      x: (Math.random() - 0.5) * TAILLE_MONDE * 0.8,
+      z: (Math.random() - 0.5) * TAILLE_MONDE * 0.8,
+      angle: Math.random() * Math.PI * 2,
+      vitesse: type === 'sanglier' ? 1.5 + Math.random() * 1 : 
+               type === 'biche' ? 2 + Math.random() * 1.5 :
+               type === 'souris' ? 1 + Math.random() * 0.8 :
+               1.2 + Math.random() * 1.5,
+      timer: Math.random() * 3,
+      saut: 0,
+      // état pour les écureuils : 0 = au sol, 1 = escalade, 2 = en haut, 3 = descente
+      etat: 0,
+      arbreCible: null,      // {x, z, hauteur}
+      hauteurActuelle: 0,    // hauteur au-dessus du sol pendant l'escalade
+      timerEtat: 0
+    };
+    animaux.push(a);
+  }
+
+  // Trouve l'arbre le plus proche d'une position
+  function arbreProche(x, z, distMax) {
+    let meilleur = null, meilleureDist = distMax * distMax;
+    for (const ar of arbres) {
+      const dx = ar.x - x, dz = ar.z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < meilleureDist) { meilleureDist = d2; meilleur = ar; }
+    }
+    return meilleur;
+  }
+
+  function animerAnimaux(dt, temps) {
+    for (const a of animaux) {
+      if (a.type === 'lievre') {
+        // --- Lièvre : au sol, fuite si le joueur approche ---
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 6) {
+            a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5);
+            a.timer = 0.5 + Math.random();
+          } else {
+            a.angle += (Math.random() - 0.5) * 2;
+            a.timer = 1 + Math.random() * 3;
+          }
+        }
+        const spd = a.vitesse * (a.timer < 0.5 ? 2.5 : 1);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        a.saut = Math.abs(Math.sin(temps * 8 + a.angle)) * 0.15;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.3 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+
+      } else if (a.type === 'souris') {
+        // --- Souris : rapide, fugue si joueur proche, creuse des terriers ---
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 4) {
+            // fugue rapide
+            a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.5;
+            a.timer = 0.3 + Math.random() * 0.4;
+          } else {
+            a.angle += (Math.random() - 0.5) * 3;
+            a.timer = 0.8 + Math.random() * 1.5;
+          }
+        }
+        const spd = a.vitesse * (a.timer < 0.3 ? 3 : 1);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        // petit saut rapide
+        a.saut = Math.abs(Math.sin(temps * 12 + a.angle)) * 0.08;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.15 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+
+      } else if (a.type === 'sanglier') {
+        // --- Sanglier : lourd, marche lentement, fuit rarement, fouine avec le groin ---
+        a.timer -= dt;
+        
+        // état de fouinance : le sanglier s'arrête et baisse la tête
+        if (!a.fouine) {
+          a.fouine = false;
+          a.timerFouine = 0;
+        }
+        
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          
+          // 20% de chance de s'arrêter et fouiner
+          if (Math.random() < 0.2) {
+            a.fouine = true;
+            a.timerFouine = 2 + Math.random() * 3;  // fouine pendant 2-5 secondes
+            a.timer = 0;  // ne bouge pas
+          } else if (dist < 8) {
+            // fuite lente mais lourde
+            a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.8;
+            a.timer = 1 + Math.random() * 2;
+          } else {
+            a.angle += (Math.random() - 0.5) * 1.5;
+            a.timer = 2 + Math.random() * 4;
+          }
+        }
+        
+        if (a.fouine) {
+          // fouinance : le sanglier s'arrête, tête penchée vers le sol, groin qui remue
+          a.timerFouine -= dt;
+          if (a.timerFouine <= 0) {
+            a.fouine = false;
+            a.timer = 1 + Math.random() * 2;  // reprend la marche
+          }
+          
+          // animation de fouinance : tête baissée vers le sol, groin qui remue
+          const fouinance = Math.sin(temps * 8 + a.angle) * 0.15;
+          a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.35, a.z);
+          // ordre YXZ : yaw d'abord (direction), puis pitch (tête vers le sol)
+          a.group.rotation.order = 'YXZ';
+          a.group.rotation.y = -a.angle + Math.PI / 2;
+          a.group.rotation.x = -(0.4 + fouinance);  // tête penchée vers le BAS (négatif = vers le sol)
+          a.group.rotation.z = 0;
+        } else {
+          // marche normale
+          const spd = a.vitesse * (a.timer < 1 ? 1.5 : 1);
+          a.x += Math.cos(a.angle) * spd * dt;
+          a.z += Math.sin(a.angle) * spd * dt;
+          a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+          a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+          // pas lourds, balancement latéral
+          const balancement = Math.sin(temps * 4 + a.angle) * 0.1;
+          a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.4 + Math.abs(balancement) * 0.05, a.z);
+          a.group.rotation.order = 'YXZ';
+          a.group.rotation.y = -a.angle + Math.PI / 2;
+          a.group.rotation.z = balancement * 0.3;
+          a.group.rotation.x = 0;  // tête normale
+        }
+
+      } else if (a.type === 'biche') {
+        // --- Biche : élégante, fugue vite si joueur proche, reste ailleurs ---
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          const dx = a.group.position.x - joueur.x;
+          const dz = a.group.position.z - joueur.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 10) {
+            // fuite élégante et rapide
+            a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.3;
+            a.timer = 0.6 + Math.random() * 1;
+          } else {
+            a.angle += (Math.random() - 0.5) * 1;
+            a.timer = 1.5 + Math.random() * 3;
+          }
+        }
+        const spd = a.vitesse * (a.timer < 0.6 ? 2.8 : 1);
+        a.x += Math.cos(a.angle) * spd * dt;
+        a.z += Math.sin(a.angle) * spd * dt;
+        a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+        a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+        // galop élégant
+        a.saut = Math.abs(Math.sin(temps * 6 + a.angle)) * 0.2;
+        a.group.position.set(a.x, hauteurSol(a.x, a.z) + 0.5 + a.saut, a.z);
+        a.group.rotation.y = -a.angle + Math.PI / 2;
+        // léger balancement de la tête
+        a.group.rotation.x = Math.sin(temps * 3 + a.angle) * 0.05;
+
+      } else {
+        // --- Écureuil : sol -> escalade -> cime -> descente ---
+        a.timerEtat -= dt;
+
+        if (a.etat === 0) {
+          // au sol : dérive, parfois decide de grimper
+          a.timer -= dt;
+          if (a.timer <= 0) {
+            const dx = a.group.position.x - joueur.x;
+            const dz = a.group.position.z - joueur.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist < 5) {
+              // fugue : s'éloigne vite
+              a.angle = Math.atan2(dz, dx) + (Math.random() - 0.5);
+              a.timer = 0.4 + Math.random() * 0.6;
+            } else {
+              a.angle += (Math.random() - 0.5) * 2;
+              a.timer = 1 + Math.random() * 3;
+              // 30% de chance de vouloir gravir un arbre proche
+              if (Math.random() < 0.3) {
+                const ar = arbreProche(a.x, a.z, 8);
+                if (ar) {
+                  a.arbreCible = ar;
+                  a.etat = 1;
+                  a.timerEtat = 0;
+                }
+              }
+            }
+          }
+          const spd = a.vitesse * (a.timer < 0.4 ? 2.5 : 1);
+          a.x += Math.cos(a.angle) * spd * dt;
+          a.z += Math.sin(a.angle) * spd * dt;
+          a.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.x));
+          a.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, a.z));
+          a.saut = Math.abs(Math.sin(temps * 8 + a.angle)) * 0.15;
+          a.hauteurActuelle = 0;
+
+        } else if (a.etat === 1) {
+          // escalade : se déplace vers le tronc et monte
+          const cible = a.arbreCible;
+          const dx = cible.x - a.x, dz = cible.z - a.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.35) {
+            // marche vers le tronc
+            a.angle = Math.atan2(dz, dx);
+            const spd = 1.8;
+            a.x += Math.cos(a.angle) * spd * dt;
+            a.z += Math.sin(a.angle) * spd * dt;
+          } else {
+            // arrive au pied : commence la montée
+            a.hauteurActuelle += dt * 2.2;   // vitesse d'escalade
+            if (a.hauteurActuelle >= 2.5 + Math.random() * 0.01) {
+              a.etat = 2;
+              a.timerEtat = 1.5 + Math.random() * 3;  // reste en haut
+            }
+          }
+          // orientation vers le tronc pendant la montée
+          a.group.rotation.y = -a.angle + Math.PI / 2;
+
+        } else if (a.etat === 2) {
+          // en haut : observe, petit mouvement de queue
+          a.hauteurActuelle = 2.5 + Math.sin(temps * 3 + a.angle) * 0.1;
+          if (a.timerEtat <= 0) {
+            a.etat = 3;  // redescend
+            a.timerEtat = 0;
+          }
+
+        } else { // etat === 3 : descente
+          a.hauteurActuelle -= dt * 3.0;
+          if (a.hauteurActuelle <= 0) {
+            a.hauteurActuelle = 0;
+            a.etat = 0;
+            a.arbreCible = null;
+            a.timer = 1 + Math.random() * 2;
+            a.angle = Math.random() * Math.PI * 2;
+          }
+        }
+
+        // position finale : sol + hauteur d'escalade + saut
+        const ySol = hauteurSol(a.x, a.z);
+        a.group.position.set(a.x, ySol + 0.3 + a.hauteurActuelle + a.saut, a.z);
+        // pendant l'escalade, léger tangage vers le tronc
+        if (a.etat === 1 || a.etat === 2) {
+          a.group.rotation.z = Math.sin(temps * 6 + a.angle) * 0.1;
+        } else {
+          a.group.rotation.z = 0;
+        }
+      }
+    }
+  }
+
+  // ---------- Papillons 3D (vont de fleur en fleur) ----------
+  const NB_PAPILLONS = 20;
+  
+  // Géométrie pour les grandes ailes (avant)
+  const geoAileGrande = new THREE.BufferGeometry();
+  geoAileGrande.setAttribute('position', new THREE.Float32BufferAttribute([
+     0,    0,    0,     // base (corps)
+     0.45, 0.08, -0.15, // bout avant (plus grande)
+     0.35, 0,    0.2,   // bout arrière
+     0.15, 0,    0.25   // base arrière
+  ], 3));
+  geoAileGrande.setIndex([0, 1, 2, 0, 2, 3]);
+  geoAileGrande.computeVertexNormals();
+  
+  // Géométrie pour les petites ailes (arrière)
+  const geoAilePetite = new THREE.BufferGeometry();
+  geoAilePetite.setAttribute('position', new THREE.Float32BufferAttribute([
+     0,    0,    0,     // base (corps)
+     0.25, 0.05, -0.05, // bout avant (plus petite)
+     0.2,  0,    0.1,   // bout arrière
+     0.1,  0,    0.15   // base arrière
+  ], 3));
+  geoAilePetite.setIndex([0, 1, 2, 0, 2, 3]);
+  geoAilePetite.computeVertexNormals();
+
+  const matAilePapillon = [0xe8a020, 0xd94f6b, 0x9a6bd9, 0xffffff, 0x4a90d9].map(c =>
+    new THREE.MeshLambertMaterial({ color: c, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }));
+  const matCorpsPapillon = new THREE.MeshLambertMaterial({ color: 0x2a2a2a });
+  const geoCorpsPapillon = new THREE.CylinderGeometry(0.03, 0.02, 0.25, 5);
+
+  function creePapillon() {
+    const g = new THREE.Group();
+    const mat = matAilePapillon[Math.floor(Math.random() * matAilePapillon.length)];
+    // corps
+    const corps = new THREE.Mesh(geoCorpsPapillon, matCorpsPapillon);
+    corps.rotation.x = Math.PI / 2;
+    g.add(corps);
+    
+    // grandes ailes (avant, gauche et droite)
+    const aileGrandeG = new THREE.Mesh(geoAileGrande, mat);
+    aileGrandeG.position.set(-0.02, 0.05, 0.05);
+    const aileGrandeD = new THREE.Mesh(geoAileGrande, mat);
+    aileGrandeD.scale.x = -1;
+    aileGrandeD.position.set(0.02, 0.05, 0.05);
+    g.add(aileGrandeG); g.add(aileGrandeD);
+    
+    // petites ailes (arrière, gauche et droite)
+    const ailePetiteG = new THREE.Mesh(geoAilePetite, mat);
+    ailePetiteG.position.set(-0.02, -0.02, -0.08);
+    const ailePetiteD = new THREE.Mesh(geoAilePetite, mat);
+    ailePetiteD.scale.x = -1;
+    ailePetiteD.position.set(0.02, -0.02, -0.08);
+    g.add(ailePetiteG); g.add(ailePetiteD);
+    
+    // deux petites antennes (cônes fins pointant vers l'avant)
+    const geoAntenne = new THREE.ConeGeometry(0.008, 0.12, 4);
+    const matAntenne = new THREE.MeshLambertMaterial({ color: 0x1a1a1a });
+    const antenneG = new THREE.Mesh(geoAntenne, matAntenne);
+    antenneG.position.set(-0.015, 0.08, 0.15);
+    antenneG.rotation.x = -Math.PI / 6;  // légèrement inclinées vers l'avant
+    const antenneD = new THREE.Mesh(geoAntenne, matAntenne);
+    antenneD.position.set(0.015, 0.08, 0.15);
+    antenneD.rotation.x = -Math.PI / 6;
+    g.add(antenneG); g.add(antenneD);
+    
+    g.scale.setScalar(0.6 + Math.random() * 0.5);
+    scene.add(g);
+    return { group: g, aileGrandeG, aileGrandeD, ailePetiteG, ailePetiteD };
+  }
+
+  const papillons = [];
+  for (let i = 0; i < NB_PAPILLONS; i++) {
+    const p = creePapillon();
+    // commence sur une fleur au hasard
+    const fleurDepart = fleurs.length > 0 ? fleurs[Math.floor(Math.random() * fleurs.length)] : { x: 0, y: 0.3, z: 0 };
+    const pap = {
+      ...p,
+      x: fleurDepart.x,
+      y: fleurDepart.y + 0.3,
+      z: fleurDepart.z,
+      cibleFleur: null,
+      timer: Math.random() * 2,
+      phaseBattement: Math.random() * Math.PI * 2,
+      freqBattement: 2,  // battement lent en vol : 2 Hz
+      vitesseVol: 2.5 + Math.random() * 2,     // vol plus fluide et rapide
+      // mémorise la dernière position pour lisser le mouvement
+      dernierX: fleurDepart.x,
+      dernierZ: fleurDepart.z
+    };
+    papillons.push(pap);
+  }
+
+  // Mémoire des fleurs visitées récemment par chaque papillon (pour éviter les allers-retours)
+  // Chaque papillon a un Set de fleurs "fraîchement visitées" (les 5 dernières)
+  for (const p of papillons) {
+    p.fleursRecentes = new Set();
+  }
+
+  // Trouve une fleur proche d'une position, en excluant la fleur précédente ET les fleurs récemment visitées
+  function fleurProche(x, z, distMax, fleurExclue, fleursRecentes) {
+    if (fleurs.length === 0) return null;
+    
+    // Élargit progressivement le rayon de recherche si la mémoire est pleine
+    let rayon = distMax;
+    let tentative = 0;
+    let meilleur = null;
+    
+    while (tentative < 3) {
+      meilleur = null;
+      let meilleureDist = rayon * rayon;
+      
+      for (const f of fleurs) {
+        if (f === fleurExclue) continue;           // jamais la même deux fois de suite
+        if (fleursRecentes && fleursRecentes.has(f)) continue;  // pas de retour récent
+        const dx = f.x - x, dz = f.z - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < meilleureDist && d2 > 0.01) { meilleureDist = d2; meilleur = f; }
+      }
+      
+      if (meilleur) break;  // trouvé
+      
+      // Pas trouvé : élargit le rayon et réessaie
+      rayon *= 2;
+      tentative++;
+    }
+    
+    // Si toujours rien après 3 élargissements, on relâche la contrainte "récentes"
+    if (!meilleur && fleursRecentes && fleursRecentes.size > 0) {
+      for (const f of fleurs) {
+        if (f === fleurExclue) continue;
+        const dx = f.x - x, dz = f.z - z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < distMax * distMax && d2 > 0.01) { meilleur = f; break; }
+      }
+    }
+    
+    return meilleur;
+  }
+
+  function animerPapillons(dt, temps) {
+    for (const p of papillons) {
+      p.timer -= dt;
+
+      // choisit une nouvelle fleur cible quand le timer expire
+      if (p.timer <= 0 || !p.cibleFleur) {
+        const cible = fleurProche(p.x, p.z, 8, p.cibleFleur, p.fleursRecentes);
+        if (cible) {
+          // mémorise la fleur visitée (garde les 5 dernières)
+          p.fleursRecentes.add(p.cibleFleur);
+          if (p.fleursRecentes.size > 5) {
+            // retire la plus ancienne (le premier élément du Set)
+            const it = p.fleursRecentes.values().next();
+            if (!it.done) p.fleursRecentes.delete(it.value);
+          }
+          p.cibleFleur = cible;
+          
+          // durée du butinage : plus longue si le joueur est loin, plus courte s'il s'approche
+          const distJoueur = Math.hypot(p.x - joueur.x, p.z - joueur.z);
+          const baseButinage = distJoueur > 15 ? 4 + Math.random() * 6 : 1 + Math.random() * 2;
+          p.timer = baseButinage;
+        } else {
+          // pas de fleur proche : dérive aléatoirement
+          p.cibleFleur = null;
+          p.timer = 0.5 + Math.random();
+        }
+      }
+
+      // déplacement vers la cible (ou dérive) avec lissage
+      let tx, tz;
+      if (p.cibleFleur) {
+        tx = p.cibleFleur.x;
+        tz = p.cibleFleur.z;
+      } else {
+        // dérive sinusoïdale
+        tx = p.x + Math.sin(temps * 0.7 + p.phaseBattement) * 2;
+        tz = p.z + Math.cos(temps * 0.5 + p.phaseBattement) * 2;
+      }
+
+      const dx = tx - p.x, dz = tz - p.z;
+      const dist = Math.hypot(dx, dz);
+      
+      // lissage du mouvement : interpolation vers la nouvelle position
+      if (dist > 0.05) {
+        const spd = p.vitesseVol * dt;
+        // mouvement fluide : on se déplace vers la cible, mais on garde une inertie
+        const nouveauX = p.x + (dx / dist) * spd;
+        const nouveauZ = p.z + (dz / dist) * spd;
+        // lissage exponentiel pour éviter les à-coups
+        p.x = p.dernierX + (nouveauX - p.dernierX) * 0.3;
+        p.z = p.dernierZ + (nouveauZ - p.dernierZ) * 0.3;
+        p.dernierX = p.x;
+        p.dernierZ = p.z;
+      }
+
+      // hauteur : vole au-dessus des fleurs, avec ondulation réduite pendant le butinage
+      const ySol = hauteurSol(p.x, p.z);
+      const yCible = p.cibleFleur ? p.cibleFleur.y + 0.25 : ySol + 0.8;
+      p.y += (yCible - p.y) * dt * 2;  // interpolation douce vers la hauteur cible
+      
+      // ondulation réduite quand le papillon butine (il est presque immobile)
+      const enButinage = p.cibleFleur && dist < 0.3;
+      const amplitudeOndulation = enButinage ? 0.05 : 0.15;
+      const ondulation = Math.sin(temps * 3 + p.phaseBattement) * amplitudeOndulation;
+      p.group.position.set(p.x, p.y + ondulation, p.z);
+
+      // orientation : regarde dans sa direction de déplacement (lisser le virage)
+      if (dist > 0.1) {
+        const angleCible = Math.atan2(dx, dz);
+        // interpolation angulaire pour éviter les rotations brusques
+        let diffAngle = angleCible - p.group.rotation.y;
+        // normalise dans [-π, π]
+        while (diffAngle > Math.PI) diffAngle -= Math.PI * 2;
+        while (diffAngle < -Math.PI) diffAngle += Math.PI * 2;
+        p.group.rotation.y += diffAngle * 0.15;  // rotation douce
+      }
+
+      // battement d'ailes : lent en vol, très lent pendant le butinage
+      let freqEffective = p.freqBattement;
+      let amplitudeEffective = 1.2;
+      
+      if (enButinage) {
+        // pendant le butinage : battement très lent, presque immobile
+        freqEffective = 0.5;  // 0.5 Hz au lieu de 2 Hz
+        amplitudeEffective = 0.3;  // amplitude réduite
+      }
+      
+      const battement = Math.sin(temps * freqEffective * Math.PI * 2 + p.phaseBattement);
+      p.aileGrandeG.rotation.z = -battement * amplitudeEffective;
+      p.aileGrandeD.rotation.z = battement * amplitudeEffective;
+      
+      // les petites ailes battent en déphasé (légèrement en retard) pour un effet plus naturel
+      const battementPetites = Math.sin(temps * freqEffective * Math.PI * 2 + p.phaseBattement - 0.3);
+      p.ailePetiteG.rotation.z = -battementPetites * amplitudeEffective * 0.7;
+      p.ailePetiteD.rotation.z = battementPetites * amplitudeEffective * 0.7;
+      
+      // léger tangage
+      p.group.rotation.z = battement * 0.1;
+    }
+  }
+
+  // ---------- Lucioles vertes lumineuses (la nuit uniquement) ----------
+  const lucioles = [];
+  const geoLuciole = new THREE.SphereGeometry(0.06, 6, 6);
+  const matLuciole = new THREE.MeshBasicMaterial({ color: 0x44ff44 });  // vert lumineux
+
+  for (let i = 0; i < NB_LUCIOLES; i++) {
+    const mesh = new THREE.Mesh(geoLuciole, matLuciole);
+    // position aléatoire dans la forêt, à hauteur d'herbe ou légèrement au-dessus
+    const x = (Math.random() - 0.5) * TAILLE_MONDE * 0.8;
+    const z = (Math.random() - 0.5) * TAILLE_MONDE * 0.8;
+    const y = hauteurSol(x, z) + 0.3 + Math.random() * 1.5;
+    mesh.position.set(x, y, z);
+    scene.add(mesh);
+
+    // lumière ponctuelle pour chaque luciole (intensité faible, portée limitée)
+    const lum = new THREE.PointLight(0x44ff44, 0, 3, 2);  // intensité 0 la nuit commence, portée 3 m
+    lum.position.copy(mesh.position);
+    scene.add(lum);
+
+    lucioles.push({
+      mesh,
+      lum,
+      phase: Math.random() * Math.PI * 2,
+      freqClignotement: 0.5 + Math.random() * 1.5,  // clignotement lent
+      vitesseDerive: 0.2 + Math.random() * 0.5,
+      angleDerive: Math.random() * Math.PI * 2,
+      baseY: y
+    });
+  }
+
+  function animerLucioles(dt, temps, nuit) {
+    // les lucioles n'apparaissent que la nuit (nuit > 0.5)
+    const actives = nuit > 0.5;
+    for (const l of lucioles) {
+      l.mesh.visible = actives;
+      l.lum.intensity = actives ? 0.8 : 0;
+
+      if (!actives) continue;
+
+      // clignotement : intensité modulée par un sinusoïde + bruit
+      const clignotement = 0.5 + 0.5 * Math.sin(temps * l.freqClignotement * Math.PI * 2 + l.phase);
+      l.lum.intensity = 0.3 + clignotement * 0.7;  // entre 0.3 et 1.0
+
+      // dérive lente : la luciole flotte doucement
+      l.angleDerive += (Math.random() - 0.5) * dt * 2;
+      l.mesh.position.x += Math.cos(l.angleDerive) * l.vitesseDerive * dt;
+      l.mesh.position.z += Math.sin(l.angleDerive) * l.vitesseDerive * dt;
+      // ondulation verticale
+      l.mesh.position.y = l.baseY + Math.sin(temps * 1.5 + l.phase) * 0.3;
+
+      // la lumière suit la luciole
+      l.lum.position.copy(l.mesh.position);
+
+      // confine dans la forêt
+      l.mesh.position.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, l.mesh.position.x));
+      l.mesh.position.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, l.mesh.position.z));
+    }
+  }
+
+  // ---------- Joueur ----------
+  const joueur = { x: 0, z: 0, yaw: 0, pitch: 0, hauteurYeux: 1.65, teteBobble: 0 };
+  camera.position.set(joueur.x, hauteurSol(0, 0) + joueur.hauteurYeux, joueur.z);
+
+  // ---------- Contrôles ----------
+  const touches = {};
+  let enPause = false;
+  addEventListener('keydown', e => {
+    touches[e.code] = true;
+    // Touche P : pause/reprise de l'animation
+    if (e.code === 'KeyP') {
+      enPause = !enPause;
+      info.textContent = enPause ? '⏸ PAUSE (appuyez sur P pour reprendre)' : '';
+    }
+  });
+  addEventListener('keyup',   e => { touches[e.code] = false; });
+
+  const hud = document.getElementById('hud');
+  hud.addEventListener('click', () => renderer.domElement.requestPointerLock());
+  renderer.domElement.addEventListener('click', () => {
+    if (document.pointerLockElement !== renderer.domElement) renderer.domElement.requestPointerLock();
+  });
+  document.addEventListener('pointerlockchange', () => {
+    const actif = document.pointerLockElement === renderer.domElement;
+    hud.classList.toggle('hidden', actif);
+    if (actif) demarrerAudio();
+  });
+  addEventListener('mousemove', e => {
+    if (document.pointerLockElement !== renderer.domElement) return;
+    joueur.yaw   -= e.movementX * 0.0022;
+    joueur.pitch -= e.movementY * 0.0022;
+    joueur.pitch = Math.max(-Math.PI / 2 + 0.05, Math.min(Math.PI / 2 - 0.05, joueur.pitch));
+  });
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  // ============================================================
+  //  AUDIO : vent + oiseaux (Web Audio API, 100 % synthétisé)
+  // ============================================================
+  let audioCtx = null, ventGain = null, oiseauTimer = null, audioPret = false;
+
+  function demarrerAudio() {
+    if (audioPret) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+    audioPret = true;
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+      // --- Vent : bruit blanc filtré passe-bande, gain modulé lentement ---
+      const dur = 4;
+      const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * dur, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < data.length; i++) {
+        // bruit rose approximatif
+        const blanc = Math.random() * 2 - 1;
+        last = (last + 0.02 * blanc) / 1.02;
+        data[i] = last * 3.5;
+      }
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf; src.loop = true;
+      const filtre = audioCtx.createBiquadFilter();
+      filtre.type = 'bandpass'; filtre.frequency.value = 400; filtre.Q.value = 0.6;
+      ventGain = audioCtx.createGain(); ventGain.gain.value = 0.0;
+      src.connect(filtre); filtre.connect(ventGain); ventGain.connect(audioCtx.destination);
+      src.start();
+
+      // rafales : LFO lent sur le gain + balayage de fréquence
+      const lfo = audioCtx.createOscillator();
+      lfo.frequency.value = 0.07;
+      const lfoGain = audioCtx.createGain(); lfoGain.gain.value = 0.05;
+      lfo.connect(lfoGain); lfoGain.connect(ventGain.gain); lfo.start();
+
+      const lfo2 = audioCtx.createOscillator();
+      lfo2.frequency.value = 0.031;
+      const lfo2Gain = audioCtx.createGain(); lfo2Gain.gain.value = 180;
+      lfo2.connect(lfo2Gain); lfo2Gain.connect(filtre.frequency); lfo2.start();
+
+      ventGain.gain.setTargetAtTime(0.12, audioCtx.currentTime, 2);
+
+      // --- Oiseaux : pépiements aléatoires ---
+      oiseauTimer = setInterval(pepiement, 1800);
+    } catch (e) { /* audio non disponible : silencieux */ }
+  }
+
+  function pepiement() {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+    if (Math.random() < 0.35) return; // pause entre deux chants
+    const t0 = audioCtx.currentTime + Math.random() * 0.5;
+    const n = 2 + Math.floor(Math.random() * 4); // notes par chant
+    const base = 1800 + Math.random() * 2200;
+    for (let i = 0; i < n; i++) {
+      const t = t0 + i * (0.09 + Math.random() * 0.12);
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = 'sine';
+      const f0 = base * (0.9 + Math.random() * 0.25);
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f0 * (1.1 + Math.random() * 0.4), t + 0.05);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.85, t + 0.1);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.06 + Math.random() * 0.04, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12 + Math.random() * 0.08);
+      osc.connect(g); g.connect(audioCtx.destination);
+      osc.start(t); osc.stop(t + 0.3);
+    }
+  }
+
+  // ============================================================
+  //  FEUILLES QUI TOMBENT (InstancedMesh)
+  // ============================================================
+  const matFeuilleTombee = new THREE.MeshBasicMaterial({
+    map: texFeuille, transparent: true, depthWrite: false,
+    side: THREE.DoubleSide, color: 0xffffff
+  });
+  const feuillesMesh = new THREE.InstancedMesh(geoPlanFeuille, matFeuilleTombee, NB_FEUILLES);
+  feuillesMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  scene.add(feuillesMesh);
+
+  const feuilles = [];
+  const couleursFeuilles = [0xc9a227, 0xb5651d, 0x8a7a3a, 0xa85c2e, 0x6b8e23, 0xd94f6b];
+  const dummy = new THREE.Object3D();
+  const colTemp = new THREE.Color();
+
+  function reinitialiserFeuille(f, haut) {
+    // Les feuilles tombent des arbres : on choisit un arbre au hasard
+    if (arbres.length > 0) {
+      const arbre = arbres[Math.floor(Math.random() * arbres.length)];
+      f.x = arbre.x + (Math.random() - 0.5) * 1.5;
+      f.z = arbre.z + (Math.random() - 0.5) * 1.5;
+      f.y = haut ? 4 + Math.random() * 6 : hauteurSol(arbre.x, arbre.z) + 2 + Math.random() * 6;
+    } else {
+      f.x = (Math.random() - 0.5) * TAILLE_MONDE * 0.85;
+      f.z = (Math.random() - 0.5) * TAILLE_MONDE * 0.85;
+      f.y = haut ? 8 + Math.random() * 8 : Math.random() * 14;
+    }
+    f.chute = 0.5 + Math.random() * 0.8;
+    f.phase = Math.random() * Math.PI * 2;
+    f.vitesseRot = (Math.random() - 0.5) * 4;
+    f.rot = Math.random() * Math.PI * 2;
+    f.couleur = couleursFeuilles[Math.floor(Math.random() * couleursFeuilles.length)];
+  }
+  for (let i = 0; i < NB_FEUILLES; i++) {
+    const f = {};
+    reinitialiserFeuille(f, false);
+    feuilles.push(f);
+    colTemp.setHex(f.couleur);
+    feuillesMesh.setColorAt(i, colTemp);
+  }
+  if (feuillesMesh.instanceColor) feuillesMesh.instanceColor.needsUpdate = true;
+
+  function animerFeuilles(dt, temps) {
+    for (let i = 0; i < NB_FEUILLES; i++) {
+      const f = feuilles[i];
+      f.y -= f.chute * dt;
+      f.x += Math.sin(temps * 0.7 + f.phase) * 0.6 * dt;
+      f.z += Math.cos(temps * 0.5 + f.phase) * 0.4 * dt;
+      f.rot += f.vitesseRot * dt;
+      const solY = hauteurSol(f.x, f.z);
+      if (f.y < solY + 0.03) {
+        // repose au sol un instant puis repousse (comme un cycle)
+        reinitialiserFeuille(f, true);
+        colTemp.setHex(f.couleur);
+        feuillesMesh.setColorAt(i, colTemp);
+        if (feuillesMesh.instanceColor) feuillesMesh.instanceColor.needsUpdate = true;
+      }
+      dummy.position.set(f.x, f.y, f.z);
+      dummy.rotation.set(f.rot * 0.7, f.rot, Math.sin(temps + f.phase) * 0.5);
+      dummy.updateMatrix();
+      feuillesMesh.setMatrixAt(i, dummy.matrix);
+    }
+    feuillesMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // ============================================================
+  //  CIEL : étoiles + soleil/lune visibles + cycle jour/nuit
+  // ============================================================
+  // Étoiles
+  const etoilesGeo = new THREE.BufferGeometry();
+  const etoilesPos = new Float32Array(NB_ETOILES * 3);
+  for (let i = 0; i < NB_ETOILES; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(Math.random() * 0.95); // hémisphère supérieur
+    const r = 400;
+    etoilesPos[i * 3]     = r * Math.sin(phi) * Math.cos(theta);
+    etoilesPos[i * 3 + 1] = r * Math.cos(phi) + 10;
+    etoilesPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+  }
+  etoilesGeo.setAttribute('position', new THREE.BufferAttribute(etoilesPos, 3));
+  const etoilesMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, opacity: 0 });
+  const etoiles = new THREE.Points(etoilesGeo, etoilesMat);
+  scene.add(etoiles);
+
+  // Disque solaire et lunaire (avec textures)
+  const soleilDisque = new THREE.Mesh(
+    new THREE.SphereGeometry(8, 16, 16),
+    new THREE.MeshBasicMaterial({ color: 0xffe9a0, fog: false })
+  );
+  scene.add(soleilDisque);
+  const luneDisque = new THREE.Mesh(
+    new THREE.SphereGeometry(5, 32, 32),
+    new THREE.MeshBasicMaterial({ map: texLune, fog: false })
+  );
+  scene.add(luneDisque);
+
+  // ---------- Nuages (sprites texturés qui dérivent) ----------
+  const nuages = [];
+  const matNuages = texNuages.map(t => new THREE.SpriteMaterial({
+    map: t, transparent: true, opacity: 0.85, fog: false, depthWrite: false
+  }));
+  for (let i = 0; i < NB_NUAGES; i++) {
+    const sprite = new THREE.Sprite(matNuages[i % matNuages.length]);
+    const ech = 30 + Math.random() * 50;
+    sprite.scale.set(ech, ech * 0.45, 1);
+    sprite.position.set(
+      (Math.random() - 0.5) * 500,
+      60 + Math.random() * 40,
+      (Math.random() - 0.5) * 500
+    );
+    sprite.userData.vitesse = 0.5 + Math.random() * 1.5;
+    scene.add(sprite);
+    nuages.push(sprite);
+  }
+
+  function animerNuages(dt) {
+    for (const n of nuages) {
+      n.position.x += n.userData.vitesse * dt * 2;
+      if (n.position.x > 280) n.position.x = -280;
+    }
+  }
+
+  // Couleurs du cycle
+  const cielJour   = new THREE.Color(0x9fc7e8);
+  const cielNuit   = new THREE.Color(0x0a1026);
+  const cielCrepu  = new THREE.Color(0xe8a05a);
+  const brouillardJour = new THREE.Color(0x9fc7e8);
+  const brouillardNuit = new THREE.Color(0x0a1026);
+  const couleurCiel = new THREE.Color();
+  const couleurBrouillard = new THREE.Color();
+
+  function cycleJourNuit(temps) {
+    // t ∈ [0,1[ : 0 = minuit, 0.5 = midi
+    const t = (temps / DUREE_JOUR) % 1;
+    const angle = (t - 0.25) * Math.PI * 2; // 0.25 => lever de soleil
+    const hauteurSoleil = Math.sin(angle);  // >0 le jour
+
+    // Position du soleil et de la lune
+    soleilDisque.position.set(Math.cos(angle) * 300, hauteurSoleil * 300, -80);
+    luneDisque.position.set(-Math.cos(angle) * 300, -hauteurSoleil * 300, -80);
+    soleil.position.set(Math.cos(angle) * 120, Math.max(hauteurSoleil, 0.05) * 150, -40);
+
+    // Facteurs : jour (0..1), crépuscule (0..1)
+    const jour = THREE.MathUtils.smoothstep(hauteurSoleil, -0.12, 0.25);
+    const crepu = Math.max(0, 1 - Math.abs(hauteurSoleil) * 4) * (hauteurSoleil > -0.3 ? 1 : 0);
+
+    // Ciel : nuit -> crépuscule -> jour
+    couleurCiel.copy(cielNuit).lerp(cielJour, jour);
+    couleurCiel.lerp(cielCrepu, crepu * 0.7);
+    scene.background = couleurCiel;
+    couleurBrouillard.copy(brouillardNuit).lerp(brouillardJour, jour);
+    couleurBrouillard.lerp(cielCrepu, crepu * 0.5);
+    scene.fog.color.copy(couleurBrouillard);
+
+    // Lumières
+    soleil.intensity = 0.9 * jour;
+    soleil.color.setHex(crepu > 0.4 ? 0xffb070 : 0xfff2d0);
+    luneLumiere.intensity = 0.25 * (1 - jour);
+    hemi.intensity = 0.15 + 0.6 * jour;
+    hemi.color.setHex(jour > 0.5 ? 0xcfe8ff : 0x2a3550);
+
+    // Ombres : désactivées la nuit pour éviter les conflits avec la lampe torche
+    soleil.castShadow = jour > 0.3;
+
+    // Lampe torche : allumée la nuit (intensité proportionnelle à l'obscurité)
+    lampeTorche.intensity = Math.max(0, 1 - jour * 2) * 2.5;
+
+    // Étoiles
+    etoilesMat.opacity = Math.max(0, 1 - jour * 1.5);
+    etoiles.visible = etoilesMat.opacity > 0.01;
+
+    return { t, jour };
+  }
+
+  // ============================================================
+  //  BOUCLE PRINCIPALE
+  // ============================================================
+  const info = document.getElementById('info');
+  let dernier = performance.now();
+  let tempsEcoule = 0;
+  let affichageAccu = 0;
+
+  function boucle(maintenant) {
+    requestAnimationFrame(boucle);
+    const dtBrut = Math.min((maintenant - dernier) / 1000, 0.05);
+    dernier = maintenant;
+    
+    // Pause : on fige tout (tempsEcoule ET dt)
+    const dt = enPause ? 0 : dtBrut;
+    if (!enPause) {
+      tempsEcoule += dt;
+    }
+
+    // --- Déplacement ---
+    const avant  = (touches.KeyW || touches.KeyZ || touches.ArrowUp) ? 1 : 0;
+    const arriere= (touches.KeyS || touches.ArrowDown) ? 1 : 0;
+    const gauche = (touches.KeyA || touches.ArrowLeft) ? 1 : 0;
+    const droite = (touches.KeyD || touches.ArrowRight) ? 1 : 0;
+    const sprint = touches.ShiftLeft || touches.ShiftRight;
+
+    const speed = sprint ? 9 : 4.5;
+    if (avant || arriere || gauche || droite) {
+      const sin = Math.sin(joueur.yaw), cos = Math.cos(joueur.yaw);
+      const mz = (avant - arriere);
+      const mx = (droite - gauche);
+      let dx = (-sin * mz + cos * mx);
+      let dz = (-cos * mz - sin * mx);
+      const len = Math.hypot(dx, dz) || 1;
+      dx /= len; dz /= len;
+      joueur.x += dx * speed * dt;
+      joueur.z += dz * speed * dt;
+      joueur.teteBobble += dt * (sprint ? 13 : 9);
+
+      // vent un peu plus fort en courant
+      if (ventGain && audioCtx) ventGain.gain.setTargetAtTime(0.12 + (sprint ? 0.08 : 0), audioCtx.currentTime, 0.5);
+    } else {
+      joueur.teteBobble *= 0.9;
+      if (ventGain && audioCtx) ventGain.gain.setTargetAtTime(0.12, audioCtx.currentTime, 1);
+    }
+
+    joueur.x = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, joueur.x));
+    joueur.z = Math.max(-RAYON_JEU, Math.min(RAYON_JEU, joueur.z));
+
+    for (const a of arbres) {
+      const dx = joueur.x - a.x, dz = joueur.z - a.z;
+      const d2 = dx * dx + dz * dz;
+      const min = a.r + 0.45;
+      if (d2 < min * min && d2 > 1e-6) {
+        const d = Math.sqrt(d2);
+        joueur.x = a.x + (dx / d) * min;
+        joueur.z = a.z + (dz / d) * min;
+      }
+    }
+
+    const bob = Math.sin(joueur.teteBobble) * 0.045;
+    camera.position.set(joueur.x, hauteurSol(joueur.x, joueur.z) + joueur.hauteurYeux + bob, joueur.z);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.y = joueur.yaw;
+    camera.rotation.x = joueur.pitch;
+
+    // --- Mondes animés ---
+    const etat = cycleJourNuit(tempsEcoule);
+    const nuit = 1 - etat.jour;  // facteur de nuit : 0 = plein jour, 1 = nuit noire
+    animerFeuilles(dt, tempsEcoule);
+    animerNuages(dt);
+    animerOiseaux(tempsEcoule, dt, nuit);
+    animerAnimaux(dt, tempsEcoule);
+    animerPapillons(dt, tempsEcoule);
+    animerLucioles(dt, tempsEcoule, nuit);
+
+    // --- Affichage (2 fois / s pour éviter le spam) ---
+    affichageAccu += dt;
+    if (affichageAccu > 0.5) {
+      affichageAccu = 0;
+      const deg = ((-joueur.yaw * 180 / Math.PI) % 360 + 360) % 360;
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+      const heureTotale = etat.t * 24;
+      const hh = Math.floor(heureTotale);
+      const mm = Math.floor((heureTotale - hh) * 60);
+      const moment = etat.jour > 0.6 ? '☀️ jour' : (etat.jour > 0.15 ? '🌅 crépuscule' : '🌙 nuit');
+      info.textContent = dirs[Math.round(deg / 45) % 8] + ' · ' + Math.round(deg) + '° · ' +
+        String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0') + ' ' + moment;
+    }
+
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(boucle);
+})();
+</script>
+</body>
+</html>
